@@ -21,7 +21,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 from uuid import uuid4
 
 WORLD_SCHEMA_VERSION = "1.0"
@@ -43,6 +43,20 @@ BEHAVIOR_LABELS = {
     "resting": "休息",
     "studying": "学习",
     "playing": "玩耍",
+}
+
+BEHAVIOR_INTERESTS = {
+    "resting": "整理今日小记",
+    "studying": "绘画与写作练习",
+    "playing": "探索与社交游戏",
+}
+
+# A tiny local NPC world, deliberately not a multiplayer/social-network system.
+# Encounters are deterministic and persisted as bonds when a life slot finishes.
+SOCIAL_COMPANIONS = {
+    "resting": ("moon_lamp", "月灯婆婆", "听月灯婆婆讲家园旧故事"),
+    "studying": ("sparrow_ali", "窗台麻雀阿栗", "和阿栗交换今天学到的新点子"),
+    "playing": ("cloud_postman", "云朵邮差", "和云朵邮差玩追光游戏"),
 }
 
 PHASE_LABELS = {
@@ -227,7 +241,7 @@ class BehaviorPlanner:
         self.user_window = user_window
 
     # Mapping from a just-performed care action to what the world shows.
-    ACTIVITY_BEHAVIOR = {
+    ACTIVITY_BEHAVIOR: ClassVar[dict[str, tuple[str, str]]] = {
         "playing": ("playing", "主人正在陪我玩"),
         "eating": ("resting", "刚刚吃过东西，慢慢消化"),
         "bathing": ("resting", "刚洗完澡，暖烘烘地待着"),
@@ -371,7 +385,9 @@ class WorldService:
         stored = self._load_current(user_id)
 
         summary = self._offline_summary(stored, now)
+        self._record_completed_event(stored, now)
         event = self._resume_or_start(user_id, stored, decision, moment)
+        recent_life_events = self.repository.list_life_events(user_id, 50)
 
         return {
             "schema_version": WORLD_SCHEMA_VERSION,
@@ -381,6 +397,11 @@ class WorldService:
                 event.behavior, event.day_phase, self.project_root
             ),
             "offline_summary": summary,
+            "today_plan": self._today_plan(now),
+            "daily_note": self._daily_note(user_id, now, event, recent_life_events),
+            "recent_life_events": recent_life_events[:3],
+            "social": self._social_context(user_id, event),
+            "proactive": self._proactive_for(state, event, now),
             "routine": [
                 {
                     "behavior": slot.behavior,
@@ -391,6 +412,48 @@ class WorldService:
                 for slot in self.scheduler.slots
             ],
         }
+
+    def _daily_note(
+        self,
+        user_id: str,
+        now: datetime,
+        current: WorldEvent,
+        life_events: list[dict[str, Any]],
+    ) -> dict[str, Any]:
+        """Build one evolving, fact-based note for the local day.
+
+        The row is updated as real life events finish; the primary key makes it
+        impossible to invent multiple "daily" notes for the same date.
+        """
+
+        local_date = now.date().isoformat()
+        today = [
+            item
+            for item in life_events
+            if datetime.fromisoformat(item["ended_at"])
+            .astimezone(now.tzinfo)
+            .date()
+            .isoformat()
+            == local_date
+        ]
+        if today:
+            highlights = " ".join(item["summary"] for item in reversed(today[-3:]))
+            summary = f"今天已经留下 {len(today)} 段真实生活记录。{highlights}"
+        else:
+            label = BEHAVIOR_LABELS.get(current.behavior, current.behavior)
+            summary = f"今天的故事刚刚开始，小光正在{label}；完成的日程会记录在这里。"
+        timestamp = now.isoformat()
+        return self.repository.save_daily_note(
+            {
+                "user_id": user_id,
+                "local_date": local_date,
+                "title": f"{now.month}月{now.day}日 · 小光的今日小记",
+                "summary": summary[:500],
+                "event_count": len(today),
+                "created_at": timestamp,
+                "updated_at": timestamp,
+            }
+        )
 
     # ------------------------------------------------------------------
     # persistence helpers
@@ -456,6 +519,109 @@ class WorldService:
             },
         )
         return event
+
+    def _today_plan(self, now: datetime) -> list[dict[str, Any]]:
+        start_of_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        plan: list[dict[str, Any]] = []
+        for slot in self.scheduler.slots:
+            started_at = start_of_day + timedelta(hours=slot.start_hour)
+            ended_at = start_of_day + timedelta(hours=slot.end_hour)
+            status = (
+                "completed"
+                if now >= ended_at
+                else "active"
+                if started_at <= now < ended_at
+                else "upcoming"
+            )
+            plan.append(
+                {
+                    "behavior": slot.behavior,
+                    "behavior_label": BEHAVIOR_LABELS.get(slot.behavior, slot.behavior),
+                    "interest": BEHAVIOR_INTERESTS.get(slot.behavior, ""),
+                    "started_at": started_at.isoformat(),
+                    "ended_at": ended_at.isoformat(),
+                    "status": status,
+                }
+            )
+        return plan
+
+    def _record_completed_event(self, stored: WorldEvent | None, now: datetime) -> None:
+        if stored is None or now < stored.expected_end_at:
+            return
+        companion = SOCIAL_COMPANIONS.get(stored.behavior)
+        social_phrase = f"，还{companion[2]}" if companion else ""
+        saved = self.repository.save_life_event(
+            {
+                "event_id": f"life-{stored.event_id}",
+                "user_id": stored.user_id,
+                "kind": stored.behavior,
+                "started_at": stored.started_at.isoformat(),
+                "ended_at": stored.expected_end_at.isoformat(),
+                "progress_delta": 1,
+                "summary": (
+                    f"小光完成了一段{BEHAVIOR_LABELS.get(stored.behavior, stored.behavior)}"
+                    f"时光{social_phrase}。"
+                ),
+                "metadata": {
+                    "reason": stored.reason,
+                    "day_phase": stored.day_phase,
+                    "interest": BEHAVIOR_INTERESTS.get(stored.behavior, ""),
+                    "social_character_id": companion[0] if companion else None,
+                },
+            }
+        )
+        if saved and companion:
+            self.repository.touch_social_bond(
+                stored.user_id,
+                companion[0],
+                companion[1],
+                stored.expected_end_at.isoformat(),
+                delta=2,
+            )
+
+    def _social_context(self, user_id: str, event: WorldEvent) -> dict[str, Any]:
+        companion = SOCIAL_COMPANIONS.get(event.behavior)
+        encounter = None
+        if companion:
+            encounter = {
+                "character_id": companion[0],
+                "display_name": companion[1],
+                "activity": companion[2],
+                "kind": "local_npc",
+            }
+        return {
+            "encounter": encounter,
+            "bonds": self.repository.list_social_bonds(user_id, 5),
+            "scope": "local_npc_only",
+        }
+
+    @staticmethod
+    def _proactive_for(
+        state: Any, event: WorldEvent, now: datetime
+    ) -> dict[str, Any] | None:
+        """One truthful, low-pressure suggestion; the client owns opt-out/cooldown."""
+
+        if getattr(state, "hunger", 0) >= 80:
+            text, reason = "肚子有点咕咕叫啦，有空时可以陪我吃一点吗？", "hunger_alert"
+        elif getattr(state, "energy", 100) <= 20:
+            text, reason = "小光的电量有点低，想安静休息一会儿。", "energy_alert"
+        elif event.reason == REASON_ROUTINE and event.behavior == "studying":
+            text, reason = (
+                "我正在和阿栗交换新点子，等会儿想把今天学到的讲给你听。",
+                "life_share",
+            )
+        elif event.reason == REASON_ROUTINE and event.behavior == "playing":
+            text, reason = "云朵邮差刚好路过，我们正在玩追光游戏！", "social_share"
+        else:
+            return None
+        return {
+            "key": f"{event.event_id}:{reason}",
+            "text": text,
+            "reason": reason,
+            "created_at": now.isoformat(),
+            "cooldown_seconds": 1800,
+            "quiet_hours_default": {"start": 22, "end": 8},
+        }
 
     def _offline_summary(self, stored: WorldEvent | None, now: datetime) -> str | None:
         """Summarise a long absence instead of replaying it."""

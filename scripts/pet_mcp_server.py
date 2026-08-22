@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 from mcp.server.fastmcp import FastMCP
 
-from open_llm_vtuber.pet_domain import PetStateRepository, PetStateService
+from open_llm_vtuber.pet_domain import (
+    ArtifactService,
+    MemoryService,
+    PetStateRepository,
+    PetStateService,
+)
 
 DATABASE_PATH = os.getenv("SLAI_PET_DB_PATH", "data/pet.db")
 repository = PetStateRepository(DATABASE_PATH)
 service = PetStateService(repository)
+memory_service = MemoryService(repository)
+artifact_service = ArtifactService(
+    repository, service, Path(DATABASE_PATH).parent / "artifacts"
+)
 mcp = FastMCP("slai-pet-state")
 
 
@@ -18,7 +28,11 @@ mcp = FastMCP("slai-pet-state")
 def get_pet_state(user_id: str = "default") -> dict:
     """Get the pet's real persisted state before discussing its condition."""
 
-    return {"success": True, "state": service.get_pet_state(user_id).to_dict()}
+    return {
+        "success": True,
+        "state": service.get_pet_state(user_id).to_dict(),
+        "growth": service.get_pet_growth(user_id).to_dict(),
+    }
 
 
 @mcp.tool()
@@ -77,6 +91,106 @@ def put_pet_to_sleep(
         user_id=user_id,
         request_id=request_id,
     ).to_dict()
+
+
+@mcp.tool()
+def save_memory_candidate(
+    category: str,
+    title: str,
+    summary: str,
+    user_id: str = "default",
+    privacy_level: str = "private",
+    sensitive: bool = False,
+) -> dict:
+    """Save a structured memory candidate for the user to confirm in the UI."""
+
+    return {
+        "success": True,
+        "candidate": memory_service.save_candidate(
+            user_id=user_id,
+            category=category,
+            title=title,
+            summary=summary,
+            privacy_level=privacy_level,
+            sensitive=sensitive,
+        ),
+        "requires_confirmation": True,
+    }
+
+
+@mcp.tool()
+def search_memories(
+    query: str,
+    user_id: str = "default",
+    limit: int = 5,
+) -> dict:
+    """Recall at most five confirmed long-term memory summaries."""
+
+    return {"success": True, "items": memory_service.recall(query, user_id, limit)}
+
+
+@mcp.tool()
+def get_memory_detail(memory_id: str, user_id: str = "default") -> dict:
+    """Read one confirmed memory with its source and saved time."""
+
+    return {"success": True, "memory": memory_service.get_memory(memory_id, user_id)}
+
+
+@mcp.tool()
+def create_writing(
+    kind: str,
+    topic: str,
+    tone: str = "温暖",
+    max_length: int = 500,
+    user_id: str = "default",
+    request_id: str | None = None,
+) -> dict:
+    """Create and index a real private Markdown writing artifact."""
+
+    from uuid import uuid4
+
+    return artifact_service.create_writing(
+        kind=kind,
+        topic=topic,
+        tone=tone,
+        max_length=max_length,
+        user_id=user_id,
+        request_id=request_id or str(uuid4()),
+    )
+
+
+@mcp.tool()
+def create_drawing(
+    prompt: str,
+    style: str = "温暖插画",
+    aspect_ratio: str = "1:1",
+    request_id: str | None = None,
+) -> dict:
+    """Report drawing availability honestly; never create a placeholder image."""
+
+    from uuid import uuid4
+
+    _ = (prompt, style, aspect_ratio)
+    return artifact_service.drawing_unavailable(request_id or str(uuid4()))
+
+
+@mcp.tool()
+def create_rhythmic_performance(
+    topic: str,
+    mood: str = "明亮",
+    user_id: str = "default",
+    request_id: str | None = None,
+) -> dict:
+    """Create an original rhythm-performance artifact, not professional singing."""
+
+    from uuid import uuid4
+
+    return artifact_service.create_rhythmic_performance(
+        topic=topic,
+        mood=mood,
+        user_id=user_id,
+        request_id=request_id or str(uuid4()),
+    )
 
 
 if __name__ == "__main__":

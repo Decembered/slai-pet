@@ -5,7 +5,9 @@ frontends must use these services (normally through tools) instead of inventing
 or directly mutating state.
 """
 
-from .models import PetActionResult, PetState, ReactionPlan
+from .artifact_service import ArtifactService, SkillValidationError
+from .memory_service import MemoryService, MemoryValidationError
+from .models import PetActionResult, PetGrowth, PetState, ReactionPlan, ReactionStage
 from .repository import PetStateRepository
 from .state_service import PetStateService
 from .world import (
@@ -17,13 +19,19 @@ from .world import (
 )
 
 __all__ = [
+    "ArtifactService",
+    "BehaviorPlanner",
+    "MemoryService",
+    "MemoryValidationError",
     "PetActionResult",
+    "PetGrowth",
     "PetState",
-    "ReactionPlan",
     "PetStateRepository",
     "PetStateService",
-    "BehaviorPlanner",
+    "ReactionPlan",
+    "ReactionStage",
     "RoutineScheduler",
+    "SkillValidationError",
     "WorldClock",
     "WorldEvent",
     "WorldService",

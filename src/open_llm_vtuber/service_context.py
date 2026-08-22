@@ -443,6 +443,13 @@ class ServiceContext:
         Returns:
         - str: The system prompt with all tool prompts appended.
         """
+        from .pet_persona import apply_slai_pet_persona
+
+        persona_prompt = apply_slai_pet_persona(
+            persona_prompt,
+            str(getattr(self.character_config, "character_name", "")),
+            str(getattr(self.character_config, "live2d_model_name", "")),
+        )
         logger.debug(f"constructing persona_prompt: '''{persona_prompt}'''")
 
         for prompt_name, prompt_file in self.system_config.tool_prompts.items():

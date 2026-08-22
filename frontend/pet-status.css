@@ -110,19 +110,26 @@
 .slai-pet-stat-value { color: var(--pet-panel-muted); text-align: right; font-variant-numeric: tabular-nums; }
 .slai-pet-track { height: 7px; border-radius: 99px; overflow: hidden; background: rgba(255,255,255,.09); }
 .slai-pet-fill { height: 100%; width: 0; border-radius: inherit; background: linear-gradient(90deg, #73dfac, #f4d26d); transition: width .45s ease; }
-.slai-pet-stat[data-key="hunger"] .slai-pet-fill { background: linear-gradient(90deg, #f2cf63, #ff7d72); }
+.slai-pet-stat[data-key="hunger"] .slai-pet-fill { background: linear-gradient(90deg, #ffb45e, #75e0a7); }
 .slai-pet-stat[data-key="intimacy"] .slai-pet-fill { background: linear-gradient(90deg, #ff86b1, #c88cff); }
 
 .slai-pet-growth {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
   gap: 7px;
   margin-top: 14px;
+  padding: 10px;
+  border-radius: 13px;
+  background: linear-gradient(135deg, rgba(255, 197, 100, .16), rgba(137, 113, 255, .12));
 }
 
-.slai-pet-growth div { padding: 9px 7px; text-align: center; border-radius: 11px; background: rgba(255,255,255,.06); }
-.slai-pet-growth b { display: block; font-size: 13px; }
-.slai-pet-growth span { display: block; margin-top: 2px; color: var(--pet-panel-muted); font-size: 9px; }
+.slai-pet-growth-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10px; color: var(--pet-panel-muted); }
+.slai-pet-growth-title { margin: 4px 0 5px; color: #ffe3a0; font-size: 9px; letter-spacing: .04em; }
+.slai-pet-level-badge { color: #2b2230; padding: 4px 9px; border-radius: 999px; background: linear-gradient(110deg, #ffe18b, #ffa775); box-shadow: 0 4px 14px rgba(255, 171, 91, .25); }
+.slai-pet-exp-track { height: 8px; overflow: hidden; border-radius: 999px; background: rgba(255,255,255,.1); }
+.slai-pet-exp-fill { width: 0; height: 100%; border-radius: inherit; background: linear-gradient(90deg, #ffd36b, #ff8fc5, #a996ff); transition: width .55s cubic-bezier(.2,.8,.2,1); }
+.slai-pet-growth-meta { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.slai-pet-growth-meta span { text-align: center; color: var(--pet-panel-muted); font-size: 8px; }
+.slai-pet-growth-meta b { display: block; color: #fff; font-size: 11px; }
 
 .slai-pet-tags { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 12px; }
 .slai-pet-tag { padding: 4px 7px; border-radius: 99px; color: rgba(255,255,255,.76); background: rgba(117, 132, 255, .15); font-size: 9px; }
@@ -190,6 +197,26 @@
   transform: translateX(-50%) scale(0.84);
   transform-origin: 30% 100%;
 }
+
+.slai-pet-head-bubble::after {
+  content: "";
+  position: absolute;
+  left: 28%;
+  bottom: -10px;
+  width: 18px;
+  height: 18px;
+  background: inherit;
+  border-right: 1px solid rgba(255, 185, 91, 0.35);
+  border-bottom: 1px solid rgba(255, 185, 91, 0.35);
+  transform: rotate(45deg);
+}
+
+.slai-pet-bubble-marker { display: block; margin-bottom: 4px; color: #a66332; font-size: 9px; font-weight: 800; letter-spacing: .08em; text-align: left; }
+.slai-pet-head-bubble.is-proactive { border-color: rgba(114, 174, 255, .5); background: rgba(241, 248, 255, .97); }
+.slai-pet-head-bubble.is-memory { border-color: rgba(177, 130, 255, .5); background: rgba(249, 244, 255, .97); }
+.slai-pet-bubble-pager { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 6px; font-size: 9px; }
+.slai-pet-bubble-pager[hidden] { display: none; }
+.slai-pet-bubble-pager button { width: 24px; height: 20px; border: 0; border-radius: 8px; color: #5c4537; background: rgba(255, 190, 105, .24); cursor: pointer; }
 
 .slai-pet-reaction-layer.is-visible .slai-pet-head-bubble {
   animation: slai-pet-bubble-pop 3200ms both;
@@ -270,7 +297,7 @@
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.slai-pet-drawer-tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 10px 12px 0; }
+.slai-pet-drawer-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; padding: 10px 12px 0; }
 
 .slai-pet-drawer-tab {
   border: 0;
@@ -310,6 +337,56 @@
   border: 1px dashed rgba(255, 255, 255, 0.16);
   border-radius: 12px;
 }
+
+.slai-pet-search { width: 100%; margin-bottom: 9px; padding: 8px 10px; border: 1px solid rgba(255,255,255,.12); border-radius: 10px; color: #fff; background: rgba(255,255,255,.06); outline: 0; }
+.slai-pet-search:focus { border-color: rgba(255, 210, 104, .7); }
+.slai-pet-memory-list, .slai-pet-candidates, .slai-pet-life-events, .slai-pet-artifact-list, .slai-pet-skill-list, .slai-pet-social { display: grid; gap: 8px; }
+.slai-pet-candidates:not(:empty) { margin-bottom: 10px; }
+.slai-pet-memory-card, .slai-pet-candidate-card, .slai-pet-artifact-card, .slai-pet-life-card { display: grid; gap: 5px; padding: 10px; border-radius: 12px; background: rgba(255,255,255,.06); }
+.slai-pet-candidate-card { border: 1px solid rgba(255, 205, 104, .35); }
+.slai-pet-memory-card p, .slai-pet-candidate-card p, .slai-pet-artifact-card p { margin: 0; color: rgba(255,255,255,.76); font-size: 11px; line-height: 1.5; }
+.slai-pet-memory-card small, .slai-pet-candidate-card small { color: var(--pet-panel-muted); font-size: 9px; line-height: 1.4; }
+.slai-pet-card-head { display: flex; justify-content: space-between; gap: 8px; color: var(--pet-panel-muted); font-size: 9px; }
+.slai-pet-memory-category { padding: 2px 6px; border-radius: 999px; color: #ffe5aa; background: rgba(255, 201, 104, .15); }
+.slai-pet-card-actions { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 3px; }
+.slai-pet-card-actions button, .slai-pet-card-actions a, .slai-pet-mini-action { border: 0; border-radius: 8px; padding: 5px 8px; color: #fff; background: rgba(255,255,255,.1); font-size: 9px; font-weight: 700; text-decoration: none; cursor: pointer; }
+.slai-pet-card-actions .slai-pet-danger { color: #ffb2b2; background: rgba(255, 92, 92, .12); }
+.slai-pet-section-title { margin: 12px 0 7px; color: #ffe2a3; font-size: 11px; font-weight: 800; }
+.slai-pet-life-summary { padding: 9px 10px; border-radius: 11px; background: linear-gradient(120deg, rgba(255, 199, 105, .18), rgba(121, 152, 255, .12)); font-size: 11px; line-height: 1.5; }
+.slai-pet-plan { list-style: none; display: grid; gap: 5px; margin: 8px 0 0; padding: 0; }
+.slai-pet-plan li { display: grid; grid-template-columns: 42px 42px 1fr; gap: 6px; align-items: center; padding: 6px 8px; border-left: 2px solid rgba(255,255,255,.15); color: var(--pet-panel-muted); font-size: 9px; }
+.slai-pet-plan li.is-completed { opacity: .55; border-color: #65d49a; }
+.slai-pet-plan li.is-active { color: #fff; border-color: #ffd06e; background: rgba(255, 208, 110, .08); }
+.slai-pet-life-card time { color: var(--pet-panel-muted); font-size: 9px; }
+.slai-pet-daily-note { display: grid; gap: 5px; margin: 8px 0 10px; padding: 11px; border: 1px solid rgba(255, 211, 119, .25); border-radius: 13px; background: linear-gradient(135deg, rgba(255, 207, 104, .12), rgba(114, 198, 255, .08)); }
+.slai-pet-daily-note p { margin: 0; color: rgba(255,255,255,.8); font-size: 10px; line-height: 1.55; }
+.slai-pet-daily-note small { color: var(--pet-panel-muted); font-size: 9px; }
+.slai-pet-bond, .slai-pet-skill { display: flex; justify-content: space-between; gap: 8px; padding: 8px 9px; border-radius: 10px; background: rgba(255,255,255,.05); font-size: 10px; }
+.slai-pet-bond span, .slai-pet-skill span { color: var(--pet-panel-muted); font-size: 9px; }
+.slai-pet-skill.is-available { border-left: 2px solid #64d59a; }
+.slai-pet-skill.is-unavailable { border-left: 2px solid #ff9d78; }
+.slai-pet-artifact-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; margin: 9px 0; }
+.slai-pet-setting { display: flex; align-items: center; gap: 7px; color: var(--pet-panel-muted); font-size: 9px; line-height: 1.4; }
+
+.slai-pet-stage-effects { position: fixed; inset: 0; z-index: 1080; pointer-events: none; opacity: 0; }
+.slai-pet-stage-effects.is-active { opacity: 1; }
+.slai-pet-stage-effects[data-effect^="feed"] { background: radial-gradient(circle at 48% 55%, rgba(255, 205, 103, .38), transparent 28%); animation: slai-pet-feed-impact 700ms ease-out both; }
+.slai-pet-stage-effects[data-effect^="play"] { background: conic-gradient(from 90deg at 50% 55%, transparent, rgba(113, 218, 255, .22), transparent, rgba(255, 125, 209, .22), transparent); animation: slai-pet-play-chase 900ms ease-in-out both; }
+.slai-pet-stage-effects[data-effect^="clean"] { background: linear-gradient(0deg, rgba(106, 224, 255, .28), transparent 45%); animation: slai-pet-clean-rise 900ms ease-out both; }
+.slai-pet-stage-effects[data-effect^="sleep"] { background: radial-gradient(circle at 50% 45%, transparent 15%, rgba(19, 28, 74, .42) 80%); animation: slai-pet-sleep-dim 1200ms ease both; }
+.slai-pet-stage-effects[data-effect="level-up"] { background: radial-gradient(circle at 50% 50%, rgba(255, 245, 148, .55), rgba(255, 136, 203, .2) 30%, transparent 60%); animation: slai-pet-level-burst 1800ms ease-out both; }
+.slai-pet-deltas { position: absolute; left: 50%; bottom: 0; display: grid; gap: 4px; transform: translateX(-50%); }
+.slai-pet-delta { padding: 5px 9px; border-radius: 999px; color: #fff; background: rgba(21, 27, 47, .86); box-shadow: 0 8px 22px rgba(0,0,0,.2); font-size: 11px; font-weight: 800; white-space: nowrap; animation: slai-pet-delta-float 1900ms var(--pet-delta-delay, 0ms) ease-out both; }
+
+@keyframes slai-pet-feed-impact { from { opacity: 0; transform: scale(.75); } 45% { opacity: 1; } to { opacity: 0; transform: scale(1.15); } }
+@keyframes slai-pet-play-chase { 0% { opacity: 0; transform: translateX(-4%) rotate(-5deg); } 40% { opacity: 1; } 100% { opacity: 0; transform: translateX(4%) rotate(5deg); } }
+@keyframes slai-pet-clean-rise { from { opacity: 0; transform: translateY(15%); } 45% { opacity: 1; } to { opacity: 0; transform: translateY(-8%); } }
+@keyframes slai-pet-sleep-dim { from { opacity: 0; } 45% { opacity: 1; } to { opacity: .5; } }
+@keyframes slai-pet-level-burst { from { opacity: 0; transform: scale(.45); } 35% { opacity: 1; } to { opacity: 0; transform: scale(1.3); } }
+@keyframes slai-pet-delta-float { 0% { opacity: 0; transform: translateY(16px) scale(.8); } 18%, 70% { opacity: 1; transform: translateY(0) scale(1); } 100% { opacity: 0; transform: translateY(-30px) scale(.95); } }
+
+#slai-pet-panel.is-level-up { animation: slai-pet-panel-level-up 900ms ease-in-out 2; }
+@keyframes slai-pet-panel-level-up { 50% { box-shadow: 0 0 0 3px rgba(255, 223, 111, .48), 0 22px 70px rgba(255, 121, 190, .35); transform: translateY(-3px); } }
 
 .slai-pet-fish-particle {
   position: absolute;
@@ -383,121 +460,11 @@ canvas.slai-pet-live2d-reacting {
   canvas.slai-pet-live2d-reacting {
     animation: none;
   }
-}
-
-/* --- 摄像头画中画 ------------------------------------------------------
-   只作用于我们自己创建的容器，不给页面上任意 video/canvas 加通用样式。 */
-#slai-pet-camera-pip {
-  position: fixed;
-  left: 0;
-  top: 0;
-  z-index: 1095;
-  width: 220px;
-  transform: translate(var(--pet-pip-x, 24px), var(--pet-pip-y, 96px)) scale(var(--pet-pip-scale, 1));
-  transform-origin: top left;
-  border-radius: 16px;
-  overflow: hidden;
-  border: 1px solid rgba(255, 255, 255, 0.18);
-  box-shadow: 0 16px 40px rgba(8, 10, 18, 0.42);
-  background: #10131c;
-}
-
-#slai-pet-camera-pip[hidden] { display: none; }
-#slai-pet-camera-pip.is-dragging { cursor: grabbing; }
-
-.slai-pet-pip-video {
-  display: block;
-  width: 100%;
-  aspect-ratio: 16 / 9;
-  object-fit: cover;
-  transform: scaleX(-1);
-  background: #05070c;
-}
-
-/* 可选渐隐遮罩：边缘柔化，避免画中画看起来像一块生硬的贴片 */
-.slai-pet-pip-veil {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background: radial-gradient(circle at 50% 45%, rgba(0, 0, 0, 0) 55%, rgba(6, 8, 14, 0.55) 100%);
-}
-
-#slai-pet-camera-pip.is-circle { width: 168px; border-radius: 50%; }
-#slai-pet-camera-pip.is-circle .slai-pet-pip-video { aspect-ratio: 1 / 1; }
-#slai-pet-camera-pip.is-circle .slai-pet-pip-controls { border-radius: 0 0 50% 50%; }
-
-/* “隐藏预览”只隐藏画面，指示灯和关闭入口必须始终可见 */
-#slai-pet-camera-pip.is-hidden { width: 190px; }
-#slai-pet-camera-pip.is-hidden .slai-pet-pip-video,
-#slai-pet-camera-pip.is-hidden .slai-pet-pip-veil { display: none; }
-
-.slai-pet-pip-badge {
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 10px;
-  font: 700 10px/1 Inter, "Microsoft YaHei", system-ui, sans-serif;
-  color: #fff;
-  background: linear-gradient(180deg, rgba(8, 10, 18, 0.78), rgba(8, 10, 18, 0));
-  cursor: grab;
-  touch-action: none;
-  user-select: none;
-}
-
-#slai-pet-camera-pip.is-hidden .slai-pet-pip-badge {
-  position: static;
-  background: rgba(8, 10, 18, 0.9);
-}
-
-.slai-pet-pip-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #ff5f56;
-  box-shadow: 0 0 0 0 rgba(255, 95, 86, 0.6);
-  animation: slai-pet-pip-pulse 1.8s ease-out infinite;
-}
-
-.slai-pet-pip-controls {
-  display: flex;
-  gap: 4px;
-  padding: 6px;
-  background: rgba(8, 10, 18, 0.9);
-}
-
-.slai-pet-pip-button {
-  flex: 1;
-  border: 0;
-  border-radius: 8px;
-  padding: 5px 2px;
-  font-size: 10px;
-  font-weight: 700;
-  color: #fff;
-  background: rgba(255, 255, 255, 0.1);
-  cursor: pointer;
-}
-
-.slai-pet-pip-button:hover { background: rgba(255, 255, 255, 0.18); }
-.slai-pet-pip-button:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.75); outline-offset: 2px; }
-.slai-pet-pip-stop { flex: 1.4; background: rgba(255, 95, 86, 0.24); }
-.slai-pet-pip-stop.is-armed { background: rgba(255, 95, 86, 0.85); }
-
-@keyframes slai-pet-pip-pulse {
-  0% { box-shadow: 0 0 0 0 rgba(255, 95, 86, 0.55); }
-  70% { box-shadow: 0 0 0 7px rgba(255, 95, 86, 0); }
-  100% { box-shadow: 0 0 0 0 rgba(255, 95, 86, 0); }
-}
-
-@media (max-width: 760px) {
-  #slai-pet-camera-pip { width: 168px; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .slai-pet-pip-dot { animation: none; }
+  .slai-pet-stage-effects,
+  .slai-pet-delta,
+  #slai-pet-panel.is-level-up { animation: none !important; }
+  .slai-pet-stage-effects.is-active { opacity: .35; }
+  .slai-pet-delta { opacity: 1; }
 }
 
 /* --- 生活节奏与动态背景 --------------------------------------------------
@@ -568,4 +535,3 @@ canvas.slai-pet-live2d-reacting {
   .slai-pet-world-layer,
   .slai-pet-world-tint { transition: none; }
 }
-

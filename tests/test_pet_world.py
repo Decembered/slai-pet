@@ -254,6 +254,44 @@ class WorldServiceTests(unittest.TestCase):
         self.assertIn("feed_pet", payload["event"]["interactions"])
         self.assertEqual(payload["background"]["phase"], "night")
         self.assertEqual(len(payload["routine"]), len(RoutineScheduler().slots))
+        self.assertEqual(len(payload["today_plan"]), len(RoutineScheduler().slots))
+        self.assertEqual(
+            len([item for item in payload["today_plan"] if item["status"] == "active"]),
+            1,
+        )
+        self.assertEqual(payload["social"]["scope"], "local_npc_only")
+
+    def test_completed_slots_become_life_events_and_social_bonds(self) -> None:
+        state = state_at(datetime(2026, 8, 22, 6, tzinfo=LOCAL))
+        first = self.world_at(datetime(2026, 8, 22, 10, tzinfo=LOCAL)).current_world(
+            "owner-social", state
+        )
+        later = self.world_at(datetime(2026, 8, 22, 13, tzinfo=LOCAL)).current_world(
+            "owner-social", state
+        )
+
+        self.assertNotEqual(first["event"]["event_id"], later["event"]["event_id"])
+        self.assertEqual(len(later["recent_life_events"]), 1)
+        self.assertIn("阿栗", later["recent_life_events"][0]["summary"])
+        self.assertEqual(later["social"]["bonds"][0]["display_name"], "窗台麻雀阿栗")
+        self.assertEqual(first["daily_note"]["local_date"], "2026-08-22")
+        self.assertEqual(later["daily_note"]["event_count"], 1)
+        self.assertIn("真实生活记录", later["daily_note"]["summary"])
+        with self.repository._connection() as connection:
+            count = connection.execute(
+                "SELECT COUNT(*) FROM pet_daily_notes WHERE user_id = ?",
+                ("owner-social",),
+            ).fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_proactive_message_is_derived_from_real_state(self) -> None:
+        moment = datetime(2026, 8, 22, 10, tzinfo=LOCAL)
+        hungry = state_at(moment - timedelta(hours=2), hunger=91)
+
+        payload = self.world_at(moment).current_world("owner-proactive", hungry)
+
+        self.assertEqual(payload["proactive"]["reason"], "hunger_alert")
+        self.assertIn("咕咕", payload["proactive"]["text"])
 
     def test_real_pet_state_objects_are_accepted(self) -> None:
         """The planner must work with the real domain object, not just stubs."""

@@ -2,7 +2,7 @@
   "use strict";
 
   const labels = {
-    hunger: "饥饿",
+    hunger: "饱腹",
     energy: "精力",
     mood: "心情",
     health: "健康",
@@ -28,6 +28,7 @@
     sleep: { path: "/api/pet/sleep", busy: "小光正在准备睡觉…", body: {} },
   };
   const seenReactionIds = new Set();
+  const seenDeltaIds = new Set();
   const MOTION_PRIORITY_FORCE = 3;
   const INVALID_MOTION_HANDLE = -1;
   const SOUND_MUTED_KEY = "slai-pet-sound-muted";
@@ -48,13 +49,6 @@
   let soundMuted = false;
   let expressionRestoreTimer = null;
   let speechHideTimer = null;
-  let cameraPip = null;
-  let cameraStream = null;
-  let cameraScanTimer = null;
-  let cameraObserver = null;
-  const CAMERA_SHAPES = ["wide", "circle", "hidden"];
-  const CAMERA_SHAPE_LABELS = { wide: "16:9", circle: "圆形", hidden: "隐藏预览" };
-  const CAMERA_STATE_KEY = "slai-pet-camera-pip";
   let worldLayer = null;
   let worldLayerFlip = false;
   let worldTimer = null;
@@ -64,6 +58,17 @@
   let bubbleAnchorObserver = null;
   let sleepIdleTimer = null;
   let lastActivity = null;
+  let lastStateTimestamp = 0;
+  let anchorFrame = null;
+  let reactionEndAt = 0;
+  let bubbleSequence = 0;
+  let activeBubble = null;
+  const bubbleQueue = [];
+  const BUBBLE_QUEUE_LIMIT = 12;
+  const BUBBLE_MAX_AGE_MS = 45000;
+  const PROACTIVE_ENABLED_KEY = "slai-pet-proactive-enabled";
+  const PROACTIVE_LAST_KEY = "slai-pet-proactive-last";
+  const reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches || false;
   const recentSpeech = [];
   const RECENT_SPEECH_LIMIT = 30;
   const SPEECH_BASE_MS = 2400;
@@ -173,13 +178,27 @@
     body.append(stats);
 
     const growth = node("div", "slai-pet-growth");
-    [["level", "等级"], ["experience", "经验"], ["maturity", "成长值"]].forEach(([key, label]) => {
-      const item = node("div");
+    const growthHead = node("div", "slai-pet-growth-head");
+    const level = node("b", "slai-pet-level-badge", "Lv.1");
+    level.dataset.field = "level";
+    const expText = node("span", "", "0 / 20 EXP");
+    expText.dataset.field = "experience";
+    growthHead.append(level, expText);
+    const expTrack = node("div", "slai-pet-exp-track");
+    const expFill = node("div", "slai-pet-exp-fill");
+    expFill.dataset.field = "experience-fill";
+    expTrack.append(expFill);
+    const growthTitle = node("div", "slai-pet-growth-title", "新来的微光");
+    growthTitle.dataset.field = "growth-title";
+    const growthMeta = node("div", "slai-pet-growth-meta");
+    [["maturity", "成熟"], ["days-together", "相伴"], ["care-streak", "连续照料"]].forEach(([key, label]) => {
+      const item = node("span");
       const value = node("b", "", "--");
       value.dataset.field = key;
-      item.append(value, node("span", "", label));
-      growth.append(item);
+      item.append(value, document.createTextNode(label));
+      growthMeta.append(item);
     });
+    growth.append(growthHead, growthTitle, expTrack, growthMeta);
     body.append(growth);
 
     const tags = node("div", "slai-pet-tags");
@@ -231,6 +250,8 @@
     layer.setAttribute("role", "status");
     const bubble = node("div", "slai-pet-head-bubble");
     bubble.dataset.field = "reaction-bubble";
+    const marker = node("span", "slai-pet-bubble-marker");
+    marker.dataset.field = "bubble-marker";
     const text = node("span", "slai-pet-bubble-text");
     text.dataset.field = "bubble-text";
     const expand = node("button", "slai-pet-bubble-expand", "展开");
@@ -241,9 +262,27 @@
       expand.textContent = expanded ? "收起" : "展开";
       positionReactionLayer(layer);
     });
-    bubble.append(text, expand);
-    layer.append(bubble);
-    document.body.append(layer);
+    const pager = node("div", "slai-pet-bubble-pager");
+    pager.dataset.field = "bubble-pager";
+    pager.hidden = true;
+    const previous = node("button", "", "‹");
+    previous.type = "button";
+    previous.dataset.page = "previous";
+    const pageLabel = node("span", "", "1 / 1");
+    pageLabel.dataset.field = "bubble-page-label";
+    const next = node("button", "", "›");
+    next.type = "button";
+    next.dataset.page = "next";
+    previous.addEventListener("click", () => turnBubblePage(-1));
+    next.addEventListener("click", () => turnBubblePage(1));
+    pager.append(previous, pageLabel, next);
+    bubble.append(marker, text, pager, expand);
+    const effects = node("div", "slai-pet-stage-effects");
+    effects.dataset.field = "stage-effects";
+    const deltas = node("div", "slai-pet-deltas");
+    deltas.dataset.field = "deltas";
+    layer.append(deltas, bubble);
+    document.body.append(effects, layer);
     return layer;
   }
 
@@ -253,18 +292,44 @@
     message.dataset.error = String(isError);
   }
 
-  function renderState(panel, state) {
+  function renderState(panel, state, growth) {
     panel.querySelector('[data-field="activity"]').textContent = activityNames[state.activity] || state.activity;
     panel.querySelector('[data-field="location"]').textContent = locationNames[state.location] || state.location;
     Object.keys(labels).forEach((key) => {
-      const value = Math.max(0, Math.min(100, Number(state[key]) || 0));
+      const raw = Math.max(0, Math.min(100, Number(state[key]) || 0));
+      const value = key === "hunger" ? 100 - raw : raw;
       panel.querySelector(`[data-fill="${key}"]`).style.width = `${value}%`;
       panel.querySelector(`[data-value="${key}"]`).textContent = Math.round(value);
     });
-    panel.querySelector('[data-field="level"]').textContent = `Lv.${state.level}`;
-    panel.querySelector('[data-field="experience"]').textContent = state.experience;
-    panel.querySelector('[data-field="maturity"]').textContent = Math.round(state.maturity);
+    const currentGrowth = growth || {
+      level: state.level,
+      experience_total: state.experience,
+      experience_in_level: state.experience,
+      experience_to_next_level: 20,
+      maturity: state.maturity,
+      days_together: 1,
+      care_streak: 0,
+    };
+    panel.querySelector('[data-field="level"]').textContent = `Lv.${currentGrowth.level}`;
+    panel.querySelector('[data-field="experience"]').textContent = `${currentGrowth.experience_in_level} / ${currentGrowth.experience_to_next_level} EXP`;
+    panel.querySelector('[data-field="experience-fill"]').style.width = `${Math.min(100, 100 * currentGrowth.experience_in_level / Math.max(1, currentGrowth.experience_to_next_level))}%`;
+    panel.querySelector('[data-field="maturity"]').textContent = `${Math.round(currentGrowth.maturity)} `;
+    panel.querySelector('[data-field="days-together"]').textContent = `${currentGrowth.days_together}天 `;
+    panel.querySelector('[data-field="care-streak"]').textContent = `${currentGrowth.care_streak}天 `;
+    const titles = currentGrowth.unlocked_titles || [];
+    panel.querySelector('[data-field="growth-title"]').textContent = titles.length
+      ? `当前称号 · ${titles[titles.length - 1]}`
+      : "当前称号 · 新来的微光";
+    panel.dataset.growthLevel = String(currentGrowth.level);
     syncActivityMotion(state.activity);
+  }
+
+  function applyStateSnapshot(panel, state, growth) {
+    const timestamp = Date.parse(state?.last_updated_at || "") || Date.now();
+    if (timestamp < lastStateTimestamp) return false;
+    lastStateTimestamp = timestamp;
+    renderState(panel, state, growth);
+    return true;
   }
 
   function render(panel, payload) {
@@ -273,7 +338,7 @@
     if (payload.live2d) live2dCapabilities = payload.live2d;
     panel.querySelector('[data-field="name"]').textContent = profile.name || "小光";
     panel.querySelector('[data-field="persona"]').textContent = `${profile.persona} · ${profile.voice || "默认音色"}`;
-    renderState(panel, state);
+    applyStateSnapshot(panel, state, payload.growth);
     const tags = panel.querySelector('[data-field="capabilities"]');
     tags.replaceChildren(...profile.capabilities.map((item) => node("span", "slai-pet-tag", item)));
     setMessage(panel, `“${profile.catchphrase}” · 状态已持久化`);
@@ -507,7 +572,7 @@
     const drawer = node("aside");
     drawer.id = "slai-pet-drawer";
     drawer.hidden = true;
-    drawer.setAttribute("aria-label", "最近对话与共同记忆");
+    drawer.setAttribute("aria-label", "小光的生活、记忆与作品中心");
 
     const head = node("div", "slai-pet-drawer-head");
     head.append(node("strong", "", "小光的侧边栏"));
@@ -524,6 +589,8 @@
     [
       ["recent", "最近对话"],
       ["memory", "共同记忆"],
+      ["life", "成长生活"],
+      ["artifacts", "作品 Skill"],
     ].forEach(([key, label], index) => {
       const tab = node("button", "slai-pet-drawer-tab", label);
       tab.type = "button";
@@ -548,10 +615,54 @@
     );
 
     const memory = sections.querySelector('[data-section="memory"]');
+    const memorySearch = node("input", "slai-pet-search");
+    memorySearch.type = "search";
+    memorySearch.placeholder = "搜索已确认的共同记忆";
+    memorySearch.setAttribute("aria-label", "搜索共同记忆");
+    memorySearch.addEventListener("input", () => loadMemories(memorySearch.value));
+    const candidates = node("div", "slai-pet-candidates");
+    candidates.dataset.field = "memory-candidates";
+    const memories = node("div", "slai-pet-memory-list");
+    memories.dataset.field = "memory-list";
     memory.append(
-      node("div", "slai-pet-empty-state", "共同记忆还没有开始记录。"),
-      node("p", "slai-pet-drawer-hint", "长期记忆需要可查看来源、可编辑、可删除的记忆对象；在它真正实现前，这里不会用聊天记录冒充记忆。"),
+      node("p", "slai-pet-drawer-hint", "长期记忆有来源、隐私级别和删除入口；最近对话不会自动冒充记忆。"),
+      memorySearch,
+      candidates,
+      memories,
     );
+
+    const life = sections.querySelector('[data-section="life"]');
+    const proactiveToggle = node("label", "slai-pet-setting");
+    const proactiveCheckbox = document.createElement("input");
+    proactiveCheckbox.type = "checkbox";
+    proactiveCheckbox.checked = window.localStorage.getItem(PROACTIVE_ENABLED_KEY) !== "false";
+    proactiveCheckbox.addEventListener("change", () => window.localStorage.setItem(PROACTIVE_ENABLED_KEY, String(proactiveCheckbox.checked)));
+    proactiveToggle.append(proactiveCheckbox, document.createTextNode("允许小光主动分享生活（夜间默认免打扰）"));
+    const lifeSummary = node("div", "slai-pet-life-summary");
+    lifeSummary.dataset.field = "life-summary";
+    const dailyNote = node("article", "slai-pet-daily-note");
+    dailyNote.dataset.field = "daily-note";
+    const plan = node("ol", "slai-pet-plan");
+    plan.dataset.field = "today-plan";
+    const lifeEvents = node("div", "slai-pet-life-events");
+    lifeEvents.dataset.field = "life-events";
+    const social = node("div", "slai-pet-social");
+    social.dataset.field = "social-bonds";
+    life.append(proactiveToggle, node("p", "slai-pet-section-title", "今天的小光"), lifeSummary, dailyNote, plan, node("p", "slai-pet-section-title", "最近生活"), lifeEvents, node("p", "slai-pet-section-title", "家园朋友"), social);
+
+    const artifactSection = sections.querySelector('[data-section="artifacts"]');
+    const skillList = node("div", "slai-pet-skill-list");
+    skillList.dataset.field = "skill-list";
+    const artifactActions = node("div", "slai-pet-artifact-actions");
+    [["writing", "写一封鼓励信"], ["rhythm", "来一段闪光节拍"]].forEach(([kind, label]) => {
+      const button = node("button", "slai-pet-mini-action", label);
+      button.type = "button";
+      button.addEventListener("click", () => createDemoArtifact(kind, button));
+      artifactActions.append(button);
+    });
+    const artifactList = node("div", "slai-pet-artifact-list");
+    artifactList.dataset.field = "artifact-list";
+    artifactSection.append(node("p", "slai-pet-drawer-hint", "作品是真实的本地私有文件；不可用的供应商会明确标出。"), skillList, artifactActions, artifactList);
 
     drawer.append(head, tabs, sections);
     document.body.append(drawer);
@@ -566,6 +677,12 @@
     drawerPanel.querySelectorAll("[data-section]").forEach((section) => {
       section.hidden = section.dataset.section !== key;
     });
+    if (key === "memory") loadMemories();
+    if (key === "artifacts") loadArtifacts();
+    if (key === "life") {
+      const panel = document.getElementById("slai-pet-panel");
+      if (panel) loadWorld(panel);
+    }
   }
 
   function toggleDrawer(toggleButton, force) {
@@ -625,216 +742,195 @@
     }
   }
 
-  // --- Camera picture-in-picture -----------------------------------------
-  // Privacy contract for this module: it mirrors the live MediaStream into a
-  // <video> element and nothing else. It never draws a frame to a canvas,
-  // never reads pixels, never uploads or stores anything.
+  const memoryCategoryLabels = {
+    user_profile: "用户资料", preference: "偏好", shared_experience: "共同经历",
+    promise_and_todo: "约定", pet_life: "小光生活", artifact: "共同作品",
+  };
 
-  function readCameraState() {
-    const fallback = { x: 24, y: 96, scale: 1, shape: "wide" };
-    try {
-      const stored = JSON.parse(window.localStorage.getItem(CAMERA_STATE_KEY) || "null");
-      if (!stored || typeof stored !== "object") return fallback;
-      return {
-        x: Number.isFinite(stored.x) ? stored.x : fallback.x,
-        y: Number.isFinite(stored.y) ? stored.y : fallback.y,
-        scale: Math.min(2, Math.max(0.6, Number(stored.scale) || 1)),
-        shape: CAMERA_SHAPES.includes(stored.shape) ? stored.shape : fallback.shape,
-      };
-    } catch (_) {
-      return fallback;
-    }
-  }
-
-  function writeCameraState(state) {
-    try {
-      window.localStorage.setItem(CAMERA_STATE_KEY, JSON.stringify(state));
-    } catch (_) {
-      /* storage unavailable: the preview still works for this session */
-    }
-  }
-
-  // Precise detection instead of styling every <video> on the page: the source
-  // must be a live camera track (screen shares report a displaySurface), and
-  // the full-stage background video is excluded by geometry.
-  function isCameraPreview(video) {
-    const stream = video.srcObject;
-    if (!stream || typeof stream.getVideoTracks !== "function") return false;
-    const [track] = stream.getVideoTracks();
-    if (!track || track.readyState !== "live") return false;
-    const settings = typeof track.getSettings === "function" ? track.getSettings() : {};
-    if (settings.displaySurface) return false;
-    if (video.closest("#live2d")) return false;
-    const rect = video.getBoundingClientRect();
-    const coversStage = rect.width >= window.innerWidth * 0.6 && rect.height >= window.innerHeight * 0.6;
-    return !coversStage;
-  }
-
-  function findCameraStream() {
-    for (const video of document.querySelectorAll("video")) {
-      try {
-        if (isCameraPreview(video)) return video.srcObject;
-      } catch (_) {
-        /* a detached element can throw while the app re-renders */
-      }
-    }
-    return null;
-  }
-
-  function applyCameraState(state) {
-    if (!cameraPip) return;
-    cameraPip.style.setProperty("--pet-pip-x", `${state.x}px`);
-    cameraPip.style.setProperty("--pet-pip-y", `${state.y}px`);
-    cameraPip.style.setProperty("--pet-pip-scale", String(state.scale));
-    CAMERA_SHAPES.forEach((shape) => cameraPip.classList.toggle(`is-${shape}`, shape === state.shape));
-    const shapeButton = cameraPip.querySelector('[data-action="pip-shape"]');
-    if (shapeButton) shapeButton.textContent = CAMERA_SHAPE_LABELS[state.shape];
-    writeCameraState(state);
-  }
-
-  function createCameraPip() {
-    const pip = node("div");
-    pip.id = "slai-pet-camera-pip";
-    pip.hidden = true;
-    pip.setAttribute("aria-label", "摄像头预览");
-
-    const video = document.createElement("video");
-    video.autoplay = true;
-    video.playsInline = true;
-    video.muted = true;
-    video.className = "slai-pet-pip-video";
-    pip.append(video);
-
-    const veil = node("div", "slai-pet-pip-veil");
-    pip.append(veil);
-
-    const badge = node("div", "slai-pet-pip-badge");
-    badge.append(node("i", "slai-pet-pip-dot"), node("span", "", "正在提供画面"));
-    pip.append(badge);
-
-    const controls = node("div", "slai-pet-pip-controls");
-    const shape = node("button", "slai-pet-pip-button", "16:9");
-    shape.type = "button";
-    shape.dataset.action = "pip-shape";
-    shape.title = "切换预览形状";
-    const zoomOut = node("button", "slai-pet-pip-button", "−");
-    zoomOut.type = "button";
-    zoomOut.title = "缩小预览";
-    const zoomIn = node("button", "slai-pet-pip-button", "＋");
-    zoomIn.type = "button";
-    zoomIn.title = "放大预览";
-    const stop = node("button", "slai-pet-pip-button slai-pet-pip-stop", "停止画面");
-    stop.type = "button";
-    stop.title = "立即停止摄像头画面";
-    controls.append(shape, zoomOut, zoomIn, stop);
-    pip.append(controls);
-
-    let state = readCameraState();
-
-    shape.addEventListener("click", () => {
-      const next = CAMERA_SHAPES[(CAMERA_SHAPES.indexOf(state.shape) + 1) % CAMERA_SHAPES.length];
-      state = { ...state, shape: next };
-      applyCameraState(state);
+  function memoryCard(item) {
+    const card = node("article", "slai-pet-memory-card");
+    const head = node("div", "slai-pet-card-head");
+    head.append(
+      node("span", "slai-pet-memory-category", memoryCategoryLabels[item.category] || item.category),
+      node("time", "", new Date(item.updated_at).toLocaleDateString()),
+    );
+    const title = node("strong", "", `${item.pinned ? "📌 " : ""}${item.title}`);
+    const summary = node("p", "", item.summary);
+    const source = node("small", "", `为什么记得：${item.source_type} · 保存于 ${new Date(item.created_at).toLocaleString()} · ${item.privacy_level}`);
+    const actions = node("div", "slai-pet-card-actions");
+    const pin = node("button", "", item.pinned ? "已置顶" : "置顶");
+    pin.type = "button";
+    pin.disabled = item.pinned;
+    pin.addEventListener("click", async () => {
+      await fetch(`/api/pet/memories/${encodeURIComponent(item.memory_id)}/pin`, { method: "POST" });
+      loadMemories();
     });
-    zoomOut.addEventListener("click", () => {
-      state = { ...state, scale: Math.max(0.6, Number((state.scale - 0.15).toFixed(2))) };
-      applyCameraState(state);
+    const edit = node("button", "", "编辑");
+    edit.type = "button";
+    edit.addEventListener("click", async () => {
+      const next = window.prompt("修改记忆摘要", item.summary);
+      if (!next || next === item.summary) return;
+      await fetch(`/api/pet/memories/${encodeURIComponent(item.memory_id)}`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: "default", summary: next }),
+      });
+      loadMemories();
     });
-    zoomIn.addEventListener("click", () => {
-      state = { ...state, scale: Math.min(2, Number((state.scale + 0.15).toFixed(2))) };
-      applyCameraState(state);
-    });
-
-    // Two-step stop: no modal dialog (they freeze the automation bridge) but
-    // still no accidental kill of a live stream.
+    const remove = node("button", "slai-pet-danger", "删除");
+    remove.type = "button";
     let armed = false;
-    let armedTimer = null;
-    stop.addEventListener("click", () => {
+    remove.addEventListener("click", async () => {
       if (!armed) {
         armed = true;
-        stop.textContent = "确认停止";
-        stop.classList.add("is-armed");
-        armedTimer = window.setTimeout(() => {
-          armed = false;
-          stop.textContent = "停止画面";
-          stop.classList.remove("is-armed");
-        }, 4000);
+        remove.textContent = "确认删除";
+        window.setTimeout(() => { armed = false; remove.textContent = "删除"; }, 3500);
         return;
       }
-      window.clearTimeout(armedTimer);
-      armed = false;
-      stop.textContent = "停止画面";
-      stop.classList.remove("is-armed");
-      stopCameraStream();
+      await fetch(`/api/pet/memories/${encodeURIComponent(item.memory_id)}?user_id=default`, { method: "DELETE" });
+      loadMemories();
     });
-
-    // Dragging moves our own container only; the app's own preview is never
-    // touched, so React keeps owning its DOM.
-    let dragging = null;
-    badge.addEventListener("pointerdown", (event) => {
-      dragging = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, originX: state.x, originY: state.y };
-      badge.setPointerCapture(event.pointerId);
-      pip.classList.add("is-dragging");
-    });
-    badge.addEventListener("pointermove", (event) => {
-      if (!dragging || dragging.pointerId !== event.pointerId) return;
-      const x = Math.max(8, Math.min(window.innerWidth - 80, dragging.originX + (event.clientX - dragging.startX)));
-      const y = Math.max(8, Math.min(window.innerHeight - 80, dragging.originY + (event.clientY - dragging.startY)));
-      state = { ...state, x, y };
-      applyCameraState(state);
-    });
-    const endDrag = (event) => {
-      if (!dragging || dragging.pointerId !== event.pointerId) return;
-      dragging = null;
-      pip.classList.remove("is-dragging");
-    };
-    badge.addEventListener("pointerup", endDrag);
-    badge.addEventListener("pointercancel", endDrag);
-
-    document.body.append(pip);
-    cameraPip = pip;
-    applyCameraState(state);
-    return pip;
+    actions.append(pin, edit, remove);
+    card.append(head, title, summary, source, actions);
+    return card;
   }
 
-  function stopCameraStream() {
+  function candidateCard(item) {
+    const card = node("article", "slai-pet-candidate-card");
+    card.append(node("strong", "", `待确认 · ${item.title}`), node("p", "", item.summary));
+    if (item.sensitive) card.append(node("small", "", "敏感信息：必须由你明确确认"));
+    const actions = node("div", "slai-pet-card-actions");
+    [["confirm", "确认保存"], ["reject", "不保存"]].forEach(([action, label]) => {
+      const button = node("button", action === "reject" ? "slai-pet-danger" : "", label);
+      button.type = "button";
+      button.addEventListener("click", async () => {
+        await fetch(`/api/pet/memory-candidates/${encodeURIComponent(item.candidate_id)}/${action}?user_id=default`, { method: "POST" });
+        loadMemories();
+      });
+      actions.append(button);
+    });
+    card.append(actions);
+    return card;
+  }
+
+  async function loadMemories(query = "") {
+    if (!drawerPanel) return;
     try {
-      cameraStream?.getTracks().forEach((track) => track.stop());
+      const [memoryResponse, candidateResponse] = await Promise.all([
+        fetch(`/api/pet/memories?user_id=default&limit=50&query=${encodeURIComponent(query)}`, { cache: "no-store" }),
+        fetch("/api/pet/memory-candidates?user_id=default&status=pending", { cache: "no-store" }),
+      ]);
+      const memoryPayload = await memoryResponse.json();
+      const candidatePayload = await candidateResponse.json();
+      const memoryList = drawerPanel.querySelector('[data-field="memory-list"]');
+      const candidateList = drawerPanel.querySelector('[data-field="memory-candidates"]');
+      const memories = memoryPayload.items || [];
+      const candidates = candidatePayload.items || [];
+      memoryList.replaceChildren(...(memories.length ? memories.map(memoryCard) : [node("div", "slai-pet-empty-state", "还没有已确认的长期记忆。") ]));
+      candidateList.replaceChildren(...candidates.map(candidateCard));
     } catch (_) {
-      /* the app may already have released the device */
+      /* memory centre is independently recoverable */
     }
-    detachCameraStream();
   }
 
-  function detachCameraStream() {
-    cameraStream = null;
-    if (!cameraPip) return;
-    const video = cameraPip.querySelector(".slai-pet-pip-video");
-    if (video) video.srcObject = null;
-    cameraPip.hidden = true;
+  function renderArtifacts(skills, artifacts) {
+    if (!drawerPanel) return;
+    const skillList = drawerPanel.querySelector('[data-field="skill-list"]');
+    skillList.replaceChildren(...skills.map((skill) => {
+      const item = node("div", `slai-pet-skill ${skill.availability === "available" ? "is-available" : "is-unavailable"}`);
+      item.append(node("strong", "", skill.display_name), node("span", "", skill.availability === "available" ? "可用" : `不可用：${skill.unavailable_reason}`));
+      return item;
+    }));
+    const list = drawerPanel.querySelector('[data-field="artifact-list"]');
+    list.replaceChildren(...(artifacts.length ? artifacts.map((item) => {
+      const card = node("article", "slai-pet-artifact-card");
+      card.append(node("strong", "", item.title), node("p", "", item.summary));
+      const actions = node("div", "slai-pet-card-actions");
+      const open = node("a", "", "打开作品");
+      open.href = `/api/pet/artifacts/${encodeURIComponent(item.artifact_id)}/content?user_id=default`;
+      open.target = "_blank";
+      open.rel = "noopener";
+      actions.append(open);
+      const rename = node("button", "", "改名");
+      rename.type = "button";
+      rename.addEventListener("click", async () => {
+        const title = window.prompt("给作品改个名字", item.title);
+        if (!title || title === item.title) return;
+        await fetch(`/api/pet/artifacts/${encodeURIComponent(item.artifact_id)}`, {
+          method: "PATCH", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ user_id: "default", title }),
+        });
+        loadArtifacts();
+      });
+      const remove = node("button", "slai-pet-danger", "删除");
+      remove.type = "button";
+      let armed = false;
+      remove.addEventListener("click", async () => {
+        if (!armed) {
+          armed = true; remove.textContent = "确认删除";
+          window.setTimeout(() => { armed = false; remove.textContent = "删除"; }, 3500);
+          return;
+        }
+        await fetch(`/api/pet/artifacts/${encodeURIComponent(item.artifact_id)}?user_id=default`, { method: "DELETE" });
+        loadArtifacts();
+      });
+      actions.append(rename, remove);
+      if (item.metadata?.notes_hz) {
+        const play = node("button", "", "播放节拍");
+        play.type = "button";
+        play.addEventListener("click", () => playNoteSequence(item.metadata.notes_hz, item.metadata.beat_ms));
+        actions.append(play);
+      }
+      card.append(actions);
+      return card;
+    }) : [node("div", "slai-pet-empty-state", "还没有作品，先请小光写一封信吧。") ]));
   }
 
-  function syncCameraPip() {
-    const stream = findCameraStream();
-    if (!stream) {
-      if (cameraStream) detachCameraStream();
-      return;
+  async function loadArtifacts() {
+    if (!drawerPanel) return;
+    try {
+      const [skillResponse, artifactResponse] = await Promise.all([
+        fetch("/api/pet/skills", { cache: "no-store" }),
+        fetch("/api/pet/artifacts?user_id=default&limit=20", { cache: "no-store" }),
+      ]);
+      renderArtifacts((await skillResponse.json()).items || [], (await artifactResponse.json()).items || []);
+    } catch (_) {
+      /* artifact centre is optional during startup */
     }
-    if (stream === cameraStream) return;
-    cameraStream = stream;
-    if (!cameraPip) createCameraPip();
-    const video = cameraPip.querySelector(".slai-pet-pip-video");
-    video.srcObject = stream;
-    video.play?.().catch(() => {});
-    cameraPip.hidden = false;
   }
 
-  function watchCamera() {
-    syncCameraPip();
-    cameraScanTimer = window.setInterval(syncCameraPip, 2000);
-    if (typeof MutationObserver === "function") {
-      cameraObserver = new MutationObserver(() => syncCameraPip());
-      cameraObserver.observe(document.body, { childList: true, subtree: true });
+  function playNoteSequence(notes, beat = 260) {
+    if (soundMuted || !Array.isArray(notes)) return;
+    const context = ensureAudioContext();
+    if (!context) return;
+    if (context.state === "suspended") context.resume().catch(() => {});
+    notes.slice(0, 16).forEach((frequency, index) => {
+      const oscillator = context.createOscillator();
+      const gain = context.createGain();
+      const at = context.currentTime + index * beat / 1000;
+      oscillator.frequency.value = Number(frequency) || 440;
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.exponentialRampToValueAtTime(0.08, at + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.0001, at + beat / 1000 * 0.8);
+      oscillator.connect(gain); gain.connect(context.destination);
+      oscillator.start(at); oscillator.stop(at + beat / 1000);
+    });
+  }
+
+  async function createDemoArtifact(kind, button) {
+    button.disabled = true;
+    try {
+      const path = kind === "writing" ? "/api/pet/skills/writing" : "/api/pet/skills/rhythm";
+      const body = kind === "writing"
+        ? { kind: "letter", topic: "今天也愿意继续努力的你", tone: "温暖坚定" }
+        : { topic: "今天的闪光", mood: "明亮" };
+      const response = await fetch(path, {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_id: "default", request_id: `ui-${kind}-${Date.now()}`, ...body }),
+      });
+      if (!response.ok) throw new Error("作品创建失败");
+      await loadArtifacts();
+    } finally {
+      button.disabled = false;
     }
   }
 
@@ -917,6 +1013,8 @@
     }
 
     applyWorldBackground(payload.background);
+    renderLifeCentre(payload);
+    maybeShowProactive(panel, payload.proactive);
 
     // The offline summary is shown once per event, never replayed as a queue
     // of animations the user missed.
@@ -924,6 +1022,75 @@
       setMessage(panel, payload.offline_summary);
     }
     currentWorldEventId = event.event_id;
+  }
+
+  function maybeShowProactive(panel, proactive) {
+    if (!proactive || !proactive.key) return;
+    let enabled = true;
+    let last = "";
+    try {
+      enabled = window.localStorage.getItem(PROACTIVE_ENABLED_KEY) !== "false";
+      last = window.localStorage.getItem(PROACTIVE_LAST_KEY) || "";
+    } catch (_) { /* local preference unavailable */ }
+    const hour = new Date().getHours();
+    if (!enabled || hour >= 22 || hour < 8 || last === proactive.key) return;
+    try { window.localStorage.setItem(PROACTIVE_LAST_KEY, proactive.key); } catch (_) { /* ignore */ }
+    const layer = document.querySelector(".slai-pet-reaction-layer");
+    if (!layer) return;
+    enqueueBubble(panel, layer, {
+      text: proactive.text, variant: "proactive", priority: 2, duration: 6500,
+    });
+  }
+
+  function renderLifeCentre(payload) {
+    if (!drawerPanel) return;
+    const event = payload.event || {};
+    const encounter = payload.social?.encounter;
+    const summary = drawerPanel.querySelector('[data-field="life-summary"]');
+    if (summary) {
+      summary.textContent = encounter
+        ? `正在${event.behavior_label} · ${encounter.activity}`
+        : `正在${event.behavior_label || "生活"} · ${event.note || "按自己的节奏度过今天"}`;
+    }
+    const plan = drawerPanel.querySelector('[data-field="today-plan"]');
+    if (plan) {
+      plan.replaceChildren(...(payload.today_plan || []).map((item) => {
+        const entry = node("li", `is-${item.status}`);
+        const start = new Date(item.started_at);
+        entry.append(
+          node("time", "", `${String(start.getHours()).padStart(2, "0")}:00`),
+          node("strong", "", item.behavior_label),
+          node("span", "", item.interest),
+        );
+        return entry;
+      }));
+    }
+    const dailyNote = drawerPanel.querySelector('[data-field="daily-note"]');
+    if (dailyNote && payload.daily_note) {
+      dailyNote.replaceChildren(
+        node("strong", "", payload.daily_note.title),
+        node("p", "", payload.daily_note.summary),
+        node("small", "", `${payload.daily_note.event_count} 段真实生活记录 · 每天仅一篇`),
+      );
+    }
+    const lifeEvents = drawerPanel.querySelector('[data-field="life-events"]');
+    if (lifeEvents) {
+      const events = payload.recent_life_events || [];
+      lifeEvents.replaceChildren(...(events.length ? events.map((item) => {
+        const card = node("article", "slai-pet-life-card");
+        card.append(node("strong", "", item.summary), node("time", "", new Date(item.ended_at).toLocaleString()));
+        return card;
+      }) : [node("div", "slai-pet-empty-state", "今天的生活记录正在慢慢发生。") ]));
+    }
+    const social = drawerPanel.querySelector('[data-field="social-bonds"]');
+    if (social) {
+      const bonds = payload.social?.bonds || [];
+      social.replaceChildren(...(bonds.length ? bonds.map((bond) => {
+        const row = node("div", "slai-pet-bond");
+        row.append(node("strong", "", bond.display_name), node("span", "", `熟悉度 ${bond.closeness} · 相遇 ${bond.shared_events} 次`));
+        return row;
+      }) : [node("div", "slai-pet-empty-state", "小光正在家园里认识新朋友。") ]));
+    }
   }
 
   async function loadWorld(panel) {
@@ -946,80 +1113,204 @@
     return true;
   }
 
-  // One bubble surface, two sources: deterministic action reactions and the
-  // pet's own filtered speech. Speech never overwrites a running reaction.
-  function writeBubble(layer, text, variant) {
-    const bubble = layer.querySelector('[data-field="reaction-bubble"]');
-    const body = layer.querySelector('[data-field="bubble-text"]');
-    const expand = layer.querySelector(".slai-pet-bubble-expand");
-    body.textContent = text;
-    bubble.classList.toggle("is-speech", variant === "speech");
-    bubble.classList.remove("is-expanded");
-    expand.textContent = "展开";
-    expand.hidden = text.length <= 60;
-    return bubble;
+  const bubbleLabels = { reaction: "即时反应", proactive: "小光主动说", memory: "想起一件事", speech: "" };
+
+  function semanticPages(text, pageSize = 82) {
+    const sentences = String(text).match(/[^。！？!?；;\n]+[。！？!?；;\n]?/g) || [String(text)];
+    const pages = [];
+    let current = "";
+    sentences.forEach((sentence) => {
+      if (current && current.length + sentence.length > pageSize) {
+        pages.push(current.trim()); current = "";
+      }
+      if (sentence.length > pageSize) {
+        if (current) { pages.push(current.trim()); current = ""; }
+        for (let index = 0; index < sentence.length; index += pageSize) pages.push(sentence.slice(index, index + pageSize));
+      } else current += sentence;
+    });
+    if (current.trim()) pages.push(current.trim());
+    return pages.length ? pages : [""];
   }
 
-  function revealBubble(panel, layer, canvas, duration, options) {
-    const withPanelPulse = !options || options.panelPulse !== false;
-    layer.classList.remove("is-visible");
-    if (withPanelPulse) panel.classList.remove("is-reacting");
-    void layer.offsetWidth;
+  function turnBubblePage(direction) {
+    if (!activeBubble) return;
+    activeBubble.page = Math.max(0, Math.min(activeBubble.pages.length - 1, activeBubble.page + direction));
+    renderActiveBubble(activeBubble.layer);
+  }
+
+  function renderActiveBubble(layer) {
+    if (!activeBubble) return;
+    const bubble = layer.querySelector('[data-field="reaction-bubble"]');
+    const body = layer.querySelector('[data-field="bubble-text"]');
+    const marker = layer.querySelector('[data-field="bubble-marker"]');
+    const pager = layer.querySelector('[data-field="bubble-pager"]');
+    const expand = layer.querySelector(".slai-pet-bubble-expand");
+    const pageText = activeBubble.pages[activeBubble.page] || "";
+    body.textContent = pageText;
+    marker.textContent = bubbleLabels[activeBubble.variant] || "";
+    marker.hidden = !marker.textContent;
+    bubble.className = `slai-pet-head-bubble is-${activeBubble.variant}`;
+    pager.hidden = activeBubble.pages.length <= 1;
+    pager.querySelector('[data-field="bubble-page-label"]').textContent = `${activeBubble.page + 1} / ${activeBubble.pages.length}`;
+    pager.querySelector('[data-page="previous"]').disabled = activeBubble.page === 0;
+    pager.querySelector('[data-page="next"]').disabled = activeBubble.page >= activeBubble.pages.length - 1;
+    expand.hidden = pageText.length <= 60;
+    expand.textContent = "展开";
+  }
+
+  function enqueueBubble(panel, layer, item) {
+    const entry = {
+      ...item,
+      panel,
+      layer,
+      sequence: ++bubbleSequence,
+      createdAt: Date.now(),
+      pages: semanticPages(item.text),
+      page: 0,
+    };
+    if (activeBubble && entry.priority > activeBubble.priority) {
+      if (activeBubble.variant === "speech") bubbleQueue.push({ ...activeBubble, createdAt: Date.now(), page: 0 });
+      window.clearTimeout(speechHideTimer);
+      activeBubble = null;
+    }
+    bubbleQueue.push(entry);
+    bubbleQueue.sort((left, right) => right.priority - left.priority || left.sequence - right.sequence);
+    while (bubbleQueue.length > BUBBLE_QUEUE_LIMIT) bubbleQueue.pop();
+    pumpBubble(panel, layer);
+  }
+
+  function pumpBubble(panel, layer) {
+    if (activeBubble) return;
+    const now = Date.now();
+    while (bubbleQueue.length && now - bubbleQueue[0].createdAt > BUBBLE_MAX_AGE_MS) bubbleQueue.shift();
+    const next = bubbleQueue.shift();
+    if (!next) return;
+    activeBubble = next;
+    renderActiveBubble(layer);
+    const canvas = positionReactionLayer(layer);
     layer.classList.add("is-visible");
-    if (withPanelPulse) panel.classList.add("is-reacting");
+    panel.classList.toggle("is-reacting", next.variant === "reaction");
+    followBubble(layer);
     window.clearTimeout(speechHideTimer);
     speechHideTimer = window.setTimeout(() => {
+      activeBubble = null;
       layer.classList.remove("is-visible");
       panel.classList.remove("is-reacting");
       canvas?.classList.remove("slai-pet-live2d-reacting");
-    }, duration);
+      pumpBubble(panel, layer);
+    }, next.duration);
+  }
+
+  function followBubble(layer) {
+    window.cancelAnimationFrame(anchorFrame);
+    const tick = () => {
+      if (!layer.classList.contains("is-visible")) return;
+      positionReactionLayer(layer);
+      anchorFrame = window.requestAnimationFrame(tick);
+    };
+    anchorFrame = window.requestAnimationFrame(tick);
   }
 
   function showSpeech(panel, layer, message) {
     const text = String(message.text || "").trim();
     if (!text) return;
     rememberSpeech(message);
-    if (panel.classList.contains("is-reacting")) return;
-    const canvas = positionReactionLayer(layer);
-    writeBubble(layer, message.truncated ? `${text}…` : text, "speech");
-    const duration = Math.min(
-      SPEECH_MAX_MS,
-      SPEECH_BASE_MS + text.length * SPEECH_PER_CHAR_MS,
-    );
-    revealBubble(panel, layer, canvas, duration, { panelPulse: false });
-    positionReactionLayer(layer);
+    enqueueBubble(panel, layer, {
+      text: message.truncated ? `${text}…` : text,
+      variant: message.bubble_type || "speech",
+      priority: message.bubble_type === "proactive" ? 2 : 1,
+      duration: Math.min(SPEECH_MAX_MS, SPEECH_BASE_MS + text.length * SPEECH_PER_CHAR_MS),
+    });
+  }
+
+  function emitParticles(layer, particleName, count = 9) {
+    const glyph = particleGlyphs[particleName];
+    if (!glyph) return;
+    for (let index = 0; index < (reducedMotion ? 3 : count); index += 1) {
+      const particle = node("span", `slai-pet-fish-particle is-${particleName}`, glyph);
+      particle.style.setProperty("--pet-particle-x", `${(Math.random() - 0.5) * 210}px`);
+      particle.style.setProperty("--pet-particle-delay", `${index * 45}ms`);
+      layer.append(particle);
+      window.setTimeout(() => particle.remove(), 1800);
+    }
+  }
+
+  function playTimelineStage(layer, stage, render) {
+    if (stage.motion) {
+      const motion = (live2dCapabilities?.motions || []).find((item) => String(item.group).toLowerCase() === String(stage.motion).toLowerCase());
+      if (motion) applyLive2dRender({ motion, expression: null }, stage.duration_ms);
+      else applyLive2dRender(render, stage.duration_ms);
+    } else if (stage.expression) {
+      applyLive2dRender({ expression: { name: expressionNameFromLabel(stage.expression) } }, stage.duration_ms);
+    }
+    if (stage.sound) playReactionSound(stage.sound);
+    if (stage.particle) emitParticles(layer, stage.particle);
+    const effects = document.querySelector('[data-field="stage-effects"]');
+    if (effects && stage.screen_effect) {
+      effects.dataset.effect = stage.screen_effect;
+      effects.classList.add("is-active");
+      window.setTimeout(() => effects.classList.remove("is-active"), Math.max(180, stage.duration_ms));
+    }
   }
 
   function playReaction(panel, layer, eventId, reaction, render) {
     if (!reaction || !rememberReaction(eventId)) return;
     const duration = Number(reaction.duration_ms) || 3200;
+    reactionEndAt = Date.now() + duration;
     const nativeMode = applyLive2dRender(renderPlanFor(reaction, render), duration);
-    playReactionSound(reaction.sound);
+    const timeline = Array.isArray(reaction.timeline) && reaction.timeline.length
+      ? reaction.timeline
+      : [{ start_ms: 0, duration_ms: duration, particle: reaction.particle, sound: reaction.sound }];
+    timeline.forEach((stage) => window.setTimeout(() => playTimelineStage(layer, stage, render), reducedMotion ? Math.min(stage.start_ms, 120) : stage.start_ms));
     const canvas = positionReactionLayer(layer);
-    writeBubble(layer, reaction.bubble || "好开心！", "reaction");
-    layer.querySelectorAll(".slai-pet-fish-particle").forEach((item) => item.remove());
-    const glyph = particleGlyphs[reaction.particle];
-    if (glyph) {
-      for (let index = 0; index < 7; index += 1) {
-        // The class name is the existing styling/animation hook; only the
-        // glyph changes per action.
-        const particle = node("span", "slai-pet-fish-particle", glyph);
-        particle.style.setProperty("--pet-particle-x", `${(Math.random() - 0.5) * 150}px`);
-        particle.style.setProperty("--pet-particle-delay", `${index * 55}ms`);
-        layer.append(particle);
-      }
-    }
-
-    // The canvas highlight stays as the always-available degradation: it is
-    // the only feedback left when the model has neither motion nor expression.
     canvas?.classList.add("slai-pet-live2d-reacting");
-    revealBubble(panel, layer, canvas, duration);
-    positionReactionLayer(layer);
+    enqueueBubble(panel, layer, {
+      text: reaction.bubble || "好开心！", variant: "reaction", priority: 3, duration,
+    });
     setMessage(panel, reaction.bubble || "小光做出了回应");
     window.dispatchEvent(new CustomEvent("slai-pet-reaction", {
-      detail: { eventId, reaction, render: render || null, nativeMode },
+      detail: { eventId, reaction, render: render || null, nativeMode, timeline },
     }));
+  }
 
+  function showStateChanges(layer, eventId, changes, experienceGranted) {
+    if (eventId && seenDeltaIds.has(eventId)) return;
+    if (eventId) {
+      seenDeltaIds.add(eventId);
+      if (seenDeltaIds.size > 200) seenDeltaIds.delete(seenDeltaIds.values().next().value);
+    }
+    const deltaLayer = layer.querySelector('[data-field="deltas"]');
+    if (!deltaLayer) return;
+    const names = { energy: "精力", mood: "心情", health: "健康", cleanliness: "清洁", intimacy: "亲密", maturity: "成熟" };
+    const entries = [];
+    Object.entries(changes || {}).forEach(([key, change]) => {
+      let delta = Number(change?.delta);
+      if (!Number.isFinite(delta) || delta === 0) return;
+      const label = key === "hunger" ? "饱腹" : names[key];
+      if (!label || key === "experience") return;
+      if (key === "hunger") delta = -delta;
+      entries.push(`${label} ${delta > 0 ? "+" : ""}${Math.round(delta * 10) / 10}`);
+    });
+    if (Number(experienceGranted) > 0) entries.push(`经验 +${experienceGranted}`);
+    deltaLayer.replaceChildren(...entries.map((text, index) => {
+      const chip = node("span", "slai-pet-delta", text);
+      chip.style.setProperty("--pet-delta-delay", `${index * 80}ms`);
+      return chip;
+    }));
+    if (entries.length) window.setTimeout(() => deltaLayer.replaceChildren(), 2600);
+  }
+
+  function celebrateLevelUp(panel, layer, payload) {
+    const level = Number(payload.level || payload.growth?.level || 1);
+    const effects = document.querySelector('[data-field="stage-effects"]');
+    if (effects) { effects.dataset.effect = "level-up"; effects.classList.add("is-active"); }
+    emitParticles(layer, "star", 16);
+    enqueueBubble(panel, layer, {
+      text: `升级啦！小光现在是 Lv.${level}，新的光芒被点亮了！`,
+      variant: "proactive", priority: 2, duration: 5200,
+    });
+    panel.classList.add("is-level-up");
+    window.setTimeout(() => panel.classList.remove("is-level-up"), 2800);
   }
 
   async function loadState(panel) {
@@ -1058,7 +1349,8 @@
       });
       if (!response.ok) throw new Error(`接口返回 ${response.status}`);
       const result = await response.json();
-      if (currentProfile && result.state) renderState(panel, result.state);
+      if (currentProfile && result.state) applyStateSnapshot(panel, result.state, result.growth);
+      showStateChanges(reactionLayer, result.event_id, result.changes, result.growth?.last_experience_source?.amount);
       playReaction(panel, reactionLayer, result.event_id, result.reaction, result.render);
       setMessage(panel, result.message);
       loadWorld(panel);
@@ -1090,11 +1382,30 @@
       if (payload.type === "pet_events_ready") {
         loadState(panel).catch((error) => setMessage(panel, `状态读取失败：${error.message}`, true));
       } else if (payload.type === "pet_state_changed" && payload.state) {
-        renderState(panel, payload.state);
+        applyStateSnapshot(panel, payload.state);
+        showStateChanges(reactionLayer, payload.event_id, payload.changes, payload.experience_granted);
         setMessage(panel, "真实状态已同步");
         loadWorld(panel);
       } else if (payload.type === "pet_reaction") {
         playReaction(panel, reactionLayer, payload.event_id, payload.reaction, payload.render);
+      } else if (payload.type === "pet_growth_changed" && payload.growth) {
+        loadState(panel).catch(() => {});
+      } else if (payload.type === "pet_leveled_up") {
+        celebrateLevelUp(panel, reactionLayer, payload);
+      } else if (payload.type === "pet_memory_candidate_created") {
+        loadMemories();
+        enqueueBubble(panel, reactionLayer, {
+          text: "我整理出一条想记住的事，等你到“共同记忆”里确认哦。",
+          variant: "memory", priority: 2, duration: 6200,
+        });
+      } else if (["pet_memory_created", "pet_memory_updated", "pet_memory_deleted"].includes(payload.type)) {
+        loadMemories();
+      } else if (payload.type === "pet_artifact_created") {
+        loadArtifacts();
+        enqueueBubble(panel, reactionLayer, {
+          text: "作品已经真实保存好啦，可以在“作品 Skill”里打开。",
+          variant: "proactive", priority: 2, duration: 6200,
+        });
       } else if (payload.type === "pet_speech") {
         showSpeech(panel, reactionLayer, payload);
       }
@@ -1119,7 +1430,8 @@
     }
     if (drawerWasOpen) toggleDrawer(null, true);
     loadRecentSpeech();
-    watchCamera();
+    loadMemories();
+    loadArtifacts();
     loadWorld(panel);
     // The world moves on its own: a slow tick is enough for phase changes.
     worldTimer = window.setInterval(() => loadWorld(panel), 60000);
@@ -1144,8 +1456,7 @@
     window.clearTimeout(expressionRestoreTimer);
     window.clearTimeout(sleepIdleTimer);
     bubbleAnchorObserver?.disconnect();
-    cameraObserver?.disconnect();
-    window.clearInterval(cameraScanTimer);
+    window.cancelAnimationFrame(anchorFrame);
     window.clearInterval(worldTimer);
     eventSocket?.close();
   });

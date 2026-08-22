@@ -116,6 +116,18 @@ def parse_args():
     return parser.parse_args()
 
 
+def normalized_bind_host(host: str) -> str:
+    """Bind desktop ``localhost`` once instead of racing IPv4 and IPv6.
+
+    On Windows, Uvicorn can resolve ``localhost`` to both loopback families and
+    then fail its second bind with WinError 10048. SLAI Pet is a local desktop
+    service, so the explicit IPv4 loopback preserves the same privacy boundary
+    and keeps ``http://localhost:<port>`` working for the browser.
+    """
+
+    return "127.0.0.1" if str(host).strip().lower() == "localhost" else host
+
+
 @logger.catch
 def run(console_log_level: str):
     init_logger(console_log_level)
@@ -155,10 +167,11 @@ def run(console_log_level: str):
         sys.exit(1)  # Exit if initialization fails
 
     # Run the Uvicorn server
-    logger.info(f"Starting server on {server_config.host}:{server_config.port}")
+    bind_host = normalized_bind_host(server_config.host)
+    logger.info(f"Starting server on {bind_host}:{server_config.port}")
     uvicorn.run(
         app=server.app,
-        host=server_config.host,
+        host=bind_host,
         port=server_config.port,
         log_level=console_log_level.lower(),
     )
