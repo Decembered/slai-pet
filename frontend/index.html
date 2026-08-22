@@ -3,10 +3,44 @@
   <head>
     <meta charset="UTF-8" />
     <title>Open-LLM-Vtuber</title>
+    <script id="slai-runtime-endpoint-bootstrap">
+      (() => {
+        const isHttpOrigin =
+          window.location.protocol === "http:" || window.location.protocol === "https:";
+        if (!isHttpOrigin) return;
+
+        const runtimeHttpOrigin = window.location.origin;
+        const runtimeWsOrigin = runtimeHttpOrigin.replace(/^http/, "ws");
+        const runtimeWsUrl = `${runtimeWsOrigin}/client-ws`;
+        const legacyWsUrl = "ws://127.0.0.1:12393/client-ws";
+        const legacyBaseUrl = "http://127.0.0.1:12393";
+        let storage;
+        try {
+          storage = window.localStorage;
+        } catch (storageError) {
+          void storageError;
+          return;
+        }
+        if (!storage) return;
+        try {
+          const storedWsUrl = storage.getItem("wsUrl");
+          const storedBaseUrl = storage.getItem("baseUrl");
+
+          if (!storedWsUrl || storedWsUrl === legacyWsUrl) {
+            storage.setItem("wsUrl", runtimeWsUrl);
+          }
+          if (!storedBaseUrl || storedBaseUrl === legacyBaseUrl) {
+            storage.setItem("baseUrl", runtimeHttpOrigin);
+          }
+        } catch (storageError) {
+          void storageError;
+        }
+      })();
+    </script>
     <script type="module" crossorigin src="./assets/main-CKgUHFa9.js"></script>
     <link rel="stylesheet" crossorigin href="./assets/main-QEkl09-0.css">
-    <link rel="stylesheet" href="./pet-status.css?v=0.1.6">
-    <script defer src="./pet-status.js?v=0.1.6"></script>
+    <link rel="stylesheet" href="./pet-status.css?v=0.3.6">
+    <script defer src="./pet-status.js?v=0.3.6"></script>
   </head>
 
   <body>

@@ -95,8 +95,8 @@ class MemoryTests(unittest.TestCase):
         self.assertEqual(self.service.list_memories("owner", query="可可"), [])
         self.assertEqual(self.service.recall("可可", "owner"), [])
 
-    def test_recall_is_bounded_to_five_compact_records(self) -> None:
-        for index in range(8):
+    def test_recall_is_bounded_to_eight_compact_records(self) -> None:
+        for index in range(12):
             self.service.create_memory(
                 user_id="owner",
                 category="shared_experience",
@@ -106,7 +106,7 @@ class MemoryTests(unittest.TestCase):
 
         recalled = self.service.recall("散步", "owner", limit=99)
 
-        self.assertEqual(len(recalled), 5)
+        self.assertEqual(len(recalled), 8)
         self.assertNotIn("privacy_level", recalled[0])
 
     def test_sensitive_candidate_is_marked_and_not_auto_saved(self) -> None:

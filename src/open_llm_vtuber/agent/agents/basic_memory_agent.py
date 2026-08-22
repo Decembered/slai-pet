@@ -117,6 +117,11 @@ class BasicMemoryAgent(AgentInterface):
         self._llm = llm
         self.chat = self._chat_function_factory()
 
+    @property
+    def llm(self) -> StatelessLLMInterface:
+        """Public accessor to the underlying stateless LLM (used by memory extraction)."""
+        return self._llm
+
     def set_system(self, system: str):
         """Set the system prompt."""
         logger.debug(f"Memory Agent: Setting system prompt: '''{system}'''")

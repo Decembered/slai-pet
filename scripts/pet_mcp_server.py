@@ -119,14 +119,70 @@ def save_memory_candidate(
 
 
 @mcp.tool()
-def search_memories(
-    query: str,
+def save_memory(
+    category: str,
+    title: str,
+    summary: str,
     user_id: str = "default",
-    limit: int = 5,
+    privacy_level: str = "private",
+    sensitive: bool = False,
 ) -> dict:
-    """Recall at most five confirmed long-term memory summaries."""
+    """Save one memory permanently right away when the owner explicitly asks to be remembered."""
 
-    return {"success": True, "items": memory_service.recall(query, user_id, limit)}
+    return {
+        "success": True,
+        "memory": memory_service.create_memory(
+            user_id=user_id,
+            category=category,
+            title=title,
+            summary=summary,
+            source_type="user_request",
+            privacy_level="sensitive" if sensitive else privacy_level,
+        ),
+    }
+
+
+@mcp.tool()
+def search_memories(
+    query: str = "",
+    category: str = "",
+    user_id: str = "default",
+    limit: int = 8,
+) -> dict:
+    """Retrieve shared memory. With no query and no category, returns the full digest grouped by
+    category (use this to get a comprehensive picture of the owner). Optionally filter by category
+    (user_profile/preference/shared_experience/promise_and_todo/pet_life/artifact). At most 8 per query."""
+
+    if not query and not category:
+        return {
+            "success": True,
+            "organized": memory_service.recall_organized(
+                user_id=user_id, per_category=limit
+            ),
+        }
+    return {
+        "success": True,
+        "items": memory_service.recall(
+            query, user_id, limit, category=category or None
+        ),
+    }
+
+
+@mcp.tool()
+def consolidate_memories(
+    category: str,
+    plan: list[dict],
+    user_id: str = "default",
+) -> dict:
+    """Apply an agent-generated merge plan to organise one memory category.
+    plan items: [{"member_ids": [...], "title": ..., "summary": ..., "importance": n, "sensitive": bool}].
+    The merged entry keeps the first member and absorbs the others."""
+
+    from open_llm_vtuber.pet_domain.memory_consolidator import apply_consolidation
+
+    memories = memory_service.list_memories(user_id, category=category, limit=100)
+    absorbed = apply_consolidation(memory_service, user_id, memories, plan)
+    return {"success": True, "category": category, "absorbed": absorbed}
 
 
 @mcp.tool()

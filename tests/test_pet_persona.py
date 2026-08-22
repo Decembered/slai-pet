@@ -10,7 +10,8 @@ class PetPersonaTests(unittest.TestCase):
         prompt = apply_slai_pet_persona("基础人格", "小光", "mao_pro")
         second = apply_slai_pet_persona(prompt, "小光", "mao_pro")
 
-        self.assertIn("save_memory_candidate", prompt)
+        self.assertIn("save_memory", prompt)
+        self.assertIn("自动从对话中提取", prompt)
         self.assertIn("create_writing", prompt)
         self.assertIn("主人难过时先陪伴", prompt)
         self.assertEqual(second.count("SLAI Pet 3.0 人格与真实世界规则"), 1)

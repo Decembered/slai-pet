@@ -27,6 +27,14 @@
     clean: { path: "/api/pet/clean", busy: "小光正在洗澡…", body: { method: "洗澡" } },
     sleep: { path: "/api/pet/sleep", busy: "小光正在准备睡觉…", body: {} },
   };
+  const petTapChoices = [
+    { motion: "mtn_02", expression: "joy", particle: "star", text: "你点到我啦！我在这里～" },
+    { motion: "mtn_03", expression: "surprise", particle: "bubble", text: "咦？突然被你发现了，我要认真看着你！" },
+    { motion: "mtn_04", expression: "smirk", particle: "star", text: "收到你的互动，给你一个闪闪的回应。" },
+    { motion: "special_01", expression: "joy", particle: "star", text: "被你叫到啦，今天也一起发光吧！" },
+    { motion: "special_02", expression: "surprise", particle: "bubble", text: "嘿嘿，我刚刚偷偷动了一下，你看见了吗？" },
+    { motion: "special_03", expression: "joy", particle: "star", text: "我就在你身边呀，再陪我一会儿嘛。" },
+  ];
   const seenReactionIds = new Set();
   const seenDeltaIds = new Set();
   const MOTION_PRIORITY_FORCE = 3;
@@ -63,6 +71,18 @@
   let reactionEndAt = 0;
   let bubbleSequence = 0;
   let activeBubble = null;
+  let sceneConversation = null;
+  let sceneInteractionZone = null;
+  let interactionZoneObserver = null;
+  let lastPetTapMotion = "";
+  let sceneChatBound = false;
+  let sceneComposer = null;
+  let sceneMessagePending = false;
+  let sceneFooterObserver = null;
+  let sceneTools = null;
+  let sceneMediaSidebar = null;
+  let upstreamToolCleanupTimer = null;
+  const seenSceneSpeechIds = new Set();
   const bubbleQueue = [];
   const BUBBLE_QUEUE_LIMIT = 12;
   const BUBBLE_MAX_AGE_MS = 45000;
@@ -74,6 +94,14 @@
   const SPEECH_BASE_MS = 2400;
   const SPEECH_PER_CHAR_MS = 90;
   const SPEECH_MAX_MS = 12000;
+  const UPSTREAM_CONNECTED_LABELS = new Set(["已连接", "Connected"]);
+  const UPSTREAM_STATUS_LABELS = new Set([
+    ...UPSTREAM_CONNECTED_LABELS,
+    "连接中",
+    "Connecting",
+    "点击重新连接",
+    "Click to Reconnect",
+  ]);
   try {
     soundMuted = window.localStorage.getItem(SOUND_MUTED_KEY) === "true";
   } catch (_) {
@@ -132,7 +160,11 @@
       const collapsed = panel.classList.toggle("is-collapsed");
       toggle.textContent = collapsed ? "⌄" : "⌃";
       toggle.title = collapsed ? "展开宠物状态" : "收起宠物状态";
-      localStorage.setItem("slai-pet-panel-collapsed", String(collapsed));
+      try {
+        window.localStorage.setItem("slai-pet-panel-collapsed", String(collapsed));
+      } catch (_) {
+        void _;
+      }
     });
     head.append(title, drawerToggle, sound, toggle);
 
@@ -235,7 +267,13 @@
     body.append(message);
     panel.append(head, body);
 
-    if (localStorage.getItem("slai-pet-panel-collapsed") === "true") {
+    let panelCollapsed = false;
+    try {
+      panelCollapsed = window.localStorage.getItem("slai-pet-panel-collapsed") === "true";
+    } catch (_) {
+      void _;
+    }
+    if (panelCollapsed || window.innerWidth <= 760) {
       panel.classList.add("is-collapsed");
       toggle.textContent = "⌄";
     }
@@ -284,6 +322,440 @@
     layer.append(deltas, bubble);
     document.body.append(effects, layer);
     return layer;
+  }
+
+  function createSceneConversation() {
+    const panel = node("section", "slai-scene-conversation");
+    panel.id = "slai-scene-conversation";
+    panel.setAttribute("aria-label", "场景对话");
+    const hint = node("p", "slai-scene-conversation-hint", "点击小光，她会用动作回应你");
+    const feed = node("div", "slai-scene-conversation-feed");
+    feed.dataset.field = "scene-conversation-feed";
+    feed.setAttribute("role", "log");
+    feed.setAttribute("aria-live", "polite");
+    panel.append(hint, feed);
+    document.body.append(panel);
+    sceneConversation = panel;
+    return panel;
+  }
+
+  function findUpstreamFooterControls() {
+    const footer = document.querySelector(".slai-scene-host .css-agdotf");
+    const buttons = [...(footer?.querySelectorAll("button") || [])];
+    return {
+      footer,
+      state: footer?.querySelector("p"),
+      mic: buttons[0],
+      hand: footer?.querySelector('button[aria-label="Raise hand"]') || buttons[1],
+    };
+  }
+
+  function cloneUpstreamIcon(button) {
+    const svg = button?.querySelector("svg");
+    if (!svg) return null;
+    const clone = svg.cloneNode(true);
+    clone.setAttribute("aria-hidden", "true");
+    return clone;
+  }
+
+  function upstreamMicIsMuted(button) {
+    return (button?.querySelectorAll("path").length || 0) > 1;
+  }
+
+  function syncSceneFooterControls() {
+    if (!sceneComposer) return;
+    const { state, mic, hand } = findUpstreamFooterControls();
+    const stateNode = sceneComposer.querySelector('[data-field="scene-ai-state"]');
+    if (stateNode && state?.textContent.trim()) stateNode.textContent = state.textContent.trim();
+
+    const micButton = sceneComposer.querySelector('[data-scene-footer="mic"]');
+    if (micButton) {
+      const muted = upstreamMicIsMuted(mic);
+      micButton.replaceChildren(cloneUpstreamIcon(mic) || document.createTextNode("麦克风"));
+      micButton.dataset.state = muted ? "muted" : "on";
+      micButton.setAttribute("aria-pressed", String(!muted));
+      micButton.title = muted ? "开启麦克风" : "关闭麦克风";
+      micButton.setAttribute("aria-label", micButton.title);
+    }
+
+    const handButton = sceneComposer.querySelector('[data-scene-footer="hand"]');
+    if (handButton) {
+      handButton.replaceChildren(cloneUpstreamIcon(hand) || document.createTextNode("举手"));
+    }
+  }
+
+  function bindSceneFooterControls() {
+    if (!sceneComposer) return;
+    const { footer } = findUpstreamFooterControls();
+    const micButton = sceneComposer.querySelector('[data-scene-footer="mic"]');
+    const handButton = sceneComposer.querySelector('[data-scene-footer="hand"]');
+    if (!micButton || !handButton) return;
+
+    if (!micButton.dataset.bound) {
+      micButton.dataset.bound = "true";
+      micButton.addEventListener("click", () => {
+        findUpstreamFooterControls().mic?.click();
+        window.setTimeout(syncSceneFooterControls, 0);
+      });
+    }
+    if (!handButton.dataset.bound) {
+      handButton.dataset.bound = "true";
+      handButton.addEventListener("click", () => findUpstreamFooterControls().hand?.click());
+    }
+    syncSceneFooterControls();
+
+    if (footer && !sceneFooterObserver && typeof MutationObserver === "function") {
+      sceneFooterObserver = new MutationObserver(syncSceneFooterControls);
+      sceneFooterObserver.observe(footer, {
+        subtree: true,
+        childList: true,
+        characterData: true,
+        attributes: true,
+      });
+    }
+  }
+
+  function createSceneComposer() {
+    if (sceneComposer?.isConnected) return sceneComposer;
+    const form = node("form", "slai-scene-composer");
+    form.id = "slai-scene-composer";
+    form.setAttribute("aria-label", "场景聊天输入");
+    const label = node("label", "slai-scene-composer-label", "和小光聊两句");
+    const input = node("textarea", "slai-scene-composer-input");
+    input.id = "slai-scene-composer-input";
+    input.rows = 1;
+    input.placeholder = "在场景里和小光说点什么…";
+    input.setAttribute("aria-label", "输入要对小光说的话");
+    label.htmlFor = input.id;
+    const controls = node("div", "slai-scene-footer-controls");
+    controls.dataset.field = "scene-footer-controls";
+    const state = node("span", "slai-scene-ai-state", "空闲");
+    state.dataset.field = "scene-ai-state";
+    state.setAttribute("role", "status");
+    const actionRow = node("div", "slai-scene-footer-actions");
+    const mic = node("button", "slai-scene-footer-button", "麦克风");
+    mic.type = "button";
+    mic.dataset.sceneFooter = "mic";
+    mic.setAttribute("aria-pressed", "false");
+    const hand = node("button", "slai-scene-footer-button", "举手");
+    hand.type = "button";
+    hand.dataset.sceneFooter = "hand";
+    hand.setAttribute("aria-label", "举手：请小光主动说话");
+    actionRow.append(mic, hand);
+    controls.append(state, actionRow);
+    const send = node("button", "slai-scene-composer-send", "发送");
+    send.type = "submit";
+    send.title = "发送消息";
+    const hint = node("span", "slai-scene-composer-hint", "Enter 发送 · Shift+Enter 换行");
+    form.append(label, controls, input, send, hint);
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      submitSceneMessage(input);
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+      event.preventDefault();
+      submitSceneMessage(input);
+    });
+    document.body.append(form);
+    sceneComposer = form;
+    bindSceneFooterControls();
+    return form;
+  }
+
+  function upstreamConnectionIsReady() {
+    const status = document.querySelector(".slai-upstream-scene-status")?.textContent.trim();
+    return status ? UPSTREAM_CONNECTED_LABELS.has(status) : false;
+  }
+
+  function waitForUpstreamConnection(timeoutMs = 8000) {
+    if (upstreamConnectionIsReady()) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const target = document.querySelector(".slai-scene-host") || document.body;
+      let timeoutId = null;
+      let observer = null;
+      const finish = (ready) => {
+        if (timeoutId !== null) window.clearTimeout(timeoutId);
+        observer?.disconnect();
+        resolve(ready);
+      };
+      const check = () => {
+        if (upstreamConnectionIsReady()) finish(true);
+      };
+      if (typeof MutationObserver === "function") {
+        observer = new MutationObserver(check);
+        observer.observe(target, { childList: true, characterData: true, subtree: true });
+      }
+      timeoutId = window.setTimeout(() => finish(upstreamConnectionIsReady()), timeoutMs);
+      check();
+    });
+  }
+
+  async function submitSceneMessage(input) {
+    const text = input.value.trim();
+    if (!text || sceneMessagePending) return;
+    const upstreamInput = document.querySelector('textarea[placeholder="输入您的消息..."]');
+    if (!upstreamInput) {
+      appendSceneMessage("user", text);
+      input.value = "";
+      return;
+    }
+    sceneMessagePending = true;
+    const send = sceneComposer?.querySelector(".slai-scene-composer-send");
+    if (send) send.disabled = true;
+    try {
+      const ready = await waitForUpstreamConnection();
+      if (!ready) {
+        const hint = sceneComposer?.querySelector(".slai-scene-composer-hint");
+        if (hint) {
+          hint.textContent = "连接还没准备好，请稍后再发送";
+          hint.dataset.connectionError = "true";
+        }
+        return;
+      }
+      const valueSetter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+      valueSetter?.call(upstreamInput, text);
+      upstreamInput.dispatchEvent(new Event("input", { bubbles: true }));
+      upstreamInput.focus();
+      upstreamInput.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true, cancelable: true,
+      }));
+      input.value = "";
+      const hint = sceneComposer?.querySelector(".slai-scene-composer-hint");
+      if (hint?.dataset.connectionError) {
+        hint.textContent = "Enter 发送 · Shift+Enter 换行";
+        delete hint.dataset.connectionError;
+      }
+    } finally {
+      sceneMessagePending = false;
+      if (send) send.disabled = false;
+    }
+  }
+
+  function setSceneToolsOpen(open) {
+    if (!sceneTools) return;
+    sceneTools.classList.toggle("is-open", open);
+    sceneTools.querySelector("[data-scene-tools-trigger]")?.setAttribute("aria-expanded", String(open));
+  }
+
+  function forwardUpstreamButton(index) {
+    const sidebar = document.querySelector(".slai-upstream-chat-sidebar");
+    const button = sidebar?.querySelectorAll("button")[index];
+    if (!button) return false;
+    closeSceneMediaPanel();
+    sidebar.classList.add("slai-upstream-tool-host");
+    button.click();
+    setSceneToolsOpen(false);
+    scheduleUpstreamToolCleanup();
+    return true;
+  }
+
+  function scheduleUpstreamToolCleanup() {
+    window.clearTimeout(upstreamToolCleanupTimer);
+    const check = () => {
+      const sidebar = document.querySelector(".slai-upstream-chat-sidebar");
+      if (!sidebar) return;
+      const active = [...sidebar.querySelectorAll('[data-scope="dialog"], [data-scope="menu"]')].some((element) => {
+        const rect = element.getBoundingClientRect();
+        return element.dataset.state === "open" && rect.width > 0 && rect.height > 0;
+      });
+      if (!active) {
+        sidebar.classList.remove("slai-upstream-tool-host");
+        return;
+      }
+      upstreamToolCleanupTimer = window.setTimeout(check, 500);
+    };
+    upstreamToolCleanupTimer = window.setTimeout(check, 500);
+  }
+
+  function closeSceneMediaPanel() {
+    sceneMediaSidebar?.classList.remove("slai-scene-media-sidebar");
+    sceneMediaSidebar?.querySelector("[data-scene-media-close]")?.remove();
+    sceneMediaSidebar = null;
+  }
+
+  function openSceneMediaPanel(tabName) {
+    const sidebar = document.querySelector(".slai-upstream-chat-sidebar");
+    const tab = sidebar?.querySelector(`[role="tab"][data-value="${tabName}"]`);
+    if (!sidebar || !tab) return;
+    closeSceneMediaPanel();
+    sidebar.classList.remove("slai-upstream-tool-host");
+    sidebar.classList.add("slai-scene-media-sidebar");
+    const close = node("button", "slai-scene-media-close", "收起工具");
+    close.type = "button";
+    close.dataset.sceneMediaClose = "true";
+    close.addEventListener("click", closeSceneMediaPanel);
+    sidebar.append(close);
+    sceneMediaSidebar = sidebar;
+    tab.click();
+    setSceneToolsOpen(false);
+  }
+
+  function createSceneTools() {
+    if (sceneTools?.isConnected) return sceneTools;
+    const dock = node("nav", "slai-scene-tools");
+    dock.id = "slai-scene-tools";
+    dock.setAttribute("aria-label", "场景功能入口");
+    const trigger = node("button", "slai-scene-tools-trigger", "功能");
+    trigger.type = "button";
+    trigger.dataset.sceneToolsTrigger = "true";
+    trigger.setAttribute("aria-expanded", "false");
+    trigger.title = "打开设置、历史、模式和视觉工具";
+    trigger.addEventListener("click", () => setSceneToolsOpen(!dock.classList.contains("is-open")));
+    const menu = node("div", "slai-scene-tools-menu");
+    menu.setAttribute("role", "menu");
+    const entries = [
+      ["drawer", "生活中心", () => { toggleDrawer(null, true); setSceneToolsOpen(false); }],
+      ["status", "状态面板", () => { document.getElementById("slai-pet-panel")?.classList.remove("is-collapsed"); setSceneToolsOpen(false); }],
+      ["settings", "设置", () => forwardUpstreamButton(0)],
+      ["character", "角色与声音", () => forwardUpstreamButton(1)],
+      ["history", "对话历史", () => forwardUpstreamButton(2)],
+      ["new-chat", "新对话", () => forwardUpstreamButton(3)],
+      ["mode", "模式", () => forwardUpstreamButton(4)],
+      ["camera", "摄像头", () => openSceneMediaPanel("camera")],
+      ["screen", "屏幕", () => openSceneMediaPanel("screen")],
+      ["browser", "浏览器", () => openSceneMediaPanel("browser")],
+    ];
+    entries.forEach(([key, label, action]) => {
+      const button = node("button", "slai-scene-tool", label);
+      button.type = "button";
+      button.dataset.sceneTool = key;
+      button.setAttribute("role", "menuitem");
+      button.addEventListener("click", action);
+      menu.append(button);
+    });
+    dock.append(trigger, menu);
+    document.body.append(dock);
+    sceneTools = dock;
+    return dock;
+  }
+
+  function appendSceneMessage(kind, text, speechId = "") {
+    const messageText = String(text || "").trim();
+    if (!sceneConversation || !messageText) return;
+    if (speechId && seenSceneSpeechIds.has(speechId)) return;
+    if (speechId) {
+      seenSceneSpeechIds.add(speechId);
+      if (seenSceneSpeechIds.size > 100) seenSceneSpeechIds.delete(seenSceneSpeechIds.values().next().value);
+    }
+    const feed = sceneConversation.querySelector('[data-field="scene-conversation-feed"]');
+    if (!feed) return;
+    const item = node("article", `slai-scene-message is-${kind}`);
+    item.append(
+      node("span", "slai-scene-message-speaker", kind === "user" ? "你" : "小光"),
+      node("span", "slai-scene-message-text", messageText),
+    );
+    feed.append(item);
+    while (feed.children.length > 4) feed.firstElementChild?.remove();
+  }
+
+  function findSceneNodes() {
+    const root = document.getElementById("root");
+    const wrapper = root?.children[1];
+    const messageList = root?.querySelector(".cs-message-list");
+    let sidebar = messageList;
+    while (sidebar?.parentElement && sidebar.parentElement !== wrapper) sidebar = sidebar.parentElement;
+    const scene = wrapper?.querySelector(".css-128zb0j");
+    root?.classList.add("slai-scene-root");
+    root?.firstElementChild?.classList.add("slai-live2d-host");
+    sidebar?.classList.add("slai-upstream-chat-sidebar");
+    scene?.classList.add("slai-scene-host");
+    const sceneStatus = [...(scene?.querySelectorAll("div") || [])].find((child) => (
+      UPSTREAM_STATUS_LABELS.has(child.textContent.trim())
+    ));
+    sceneStatus?.classList.add("slai-upstream-scene-status");
+    const sceneSubtitle = [...(scene?.children || [])].find((child) => (
+      child.querySelector("p") && !child.querySelector("textarea, img")
+    ));
+    sceneSubtitle?.classList.add("slai-upstream-scene-subtitle");
+    return { root, scene };
+  }
+
+  function positionPetInteractionZone() {
+    if (!sceneInteractionZone) return;
+    const target = findLive2dCanvas();
+    if (!target) {
+      sceneInteractionZone.hidden = true;
+      return;
+    }
+    const { rect } = target;
+    sceneInteractionZone.hidden = false;
+    sceneInteractionZone.style.left = `${rect.left + rect.width * 0.28}px`;
+    sceneInteractionZone.style.top = `${rect.top + rect.height * 0.12}px`;
+    sceneInteractionZone.style.width = `${rect.width * 0.44}px`;
+    sceneInteractionZone.style.height = `${rect.height * 0.76}px`;
+    if (!interactionZoneObserver && typeof ResizeObserver === "function") {
+      interactionZoneObserver = new ResizeObserver(() => positionPetInteractionZone());
+      interactionZoneObserver.observe(target.canvas);
+    }
+  }
+
+  function createPetInteractionZone() {
+    const zone = node("button", "slai-pet-interaction-zone");
+    zone.id = "slai-pet-interaction-zone";
+    zone.type = "button";
+    zone.setAttribute("aria-label", "点击小光，让她做出不同动作并回应");
+    zone.title = "点击小光互动";
+    zone.addEventListener("click", runPetTapReaction);
+    document.body.append(zone);
+    sceneInteractionZone = zone;
+    return zone;
+  }
+
+  function bindSceneConversationInput() {
+    if (sceneChatBound) return;
+    sceneChatBound = true;
+    document.addEventListener("keydown", (event) => {
+      const target = event.target;
+      if (!(target instanceof HTMLTextAreaElement)) return;
+      if (target.placeholder !== "输入您的消息..." || event.key !== "Enter" || event.shiftKey || event.isComposing) return;
+      const text = target.value.trim();
+      if (text) appendSceneMessage("user", text);
+    }, true);
+  }
+
+  function playTapMotionFeedback(motionName) {
+    const target = findLive2dCanvas();
+    const canvas = target?.canvas;
+    if (!canvas) return;
+    [...canvas.classList]
+      .filter((className) => className.startsWith("slai-pet-tap-"))
+      .forEach((className) => canvas.classList.remove(className));
+    void canvas.offsetWidth;
+    canvas.classList.add(`slai-pet-tap-${motionName.replace(/[^a-z0-9_-]/gi, "-")}`);
+    window.setTimeout(() => canvas.classList.remove(`slai-pet-tap-${motionName.replace(/[^a-z0-9_-]/gi, "-")}`), 950);
+  }
+
+  function setupSceneInteraction() {
+    findSceneNodes();
+    if (!sceneConversation) createSceneConversation();
+    createSceneComposer();
+    bindSceneFooterControls();
+    createSceneTools();
+    if (!sceneInteractionZone) createPetInteractionZone();
+    bindSceneConversationInput();
+    positionPetInteractionZone();
+  }
+
+  function runPetTapReaction() {
+    const panel = document.getElementById("slai-pet-panel");
+    const layer = document.querySelector(".slai-pet-reaction-layer");
+    const choices = petTapChoices.filter((choice) => choice.motion !== lastPetTapMotion);
+    const choice = choices[Math.floor(Math.random() * choices.length)] || petTapChoices[0];
+    lastPetTapMotion = choice.motion;
+    const motion = (live2dCapabilities?.motions || []).find((item) => item.name === choice.motion);
+    const expressionName = expressionNameFromLabel(choice.expression);
+    playTapMotionFeedback(choice.motion);
+    applyLive2dRender({ motion: motion || null, expression: expressionName ? { name: expressionName } : null }, 2800);
+    if (layer && panel) {
+      emitParticles(layer, choice.particle, 7);
+      enqueueBubble(panel, layer, { text: choice.text, variant: "reaction", priority: 5, duration: 2800 });
+      setMessage(panel, choice.text);
+      playReactionSound("play_chime");
+    }
+    appendSceneMessage("assistant", choice.text);
+    sceneInteractionZone?.classList.add("is-reacting");
+    window.setTimeout(() => sceneInteractionZone?.classList.remove("is-reacting"), 900);
   }
 
   function setMessage(panel, text, isError = false) {
@@ -635,8 +1107,18 @@
     const proactiveToggle = node("label", "slai-pet-setting");
     const proactiveCheckbox = document.createElement("input");
     proactiveCheckbox.type = "checkbox";
-    proactiveCheckbox.checked = window.localStorage.getItem(PROACTIVE_ENABLED_KEY) !== "false";
-    proactiveCheckbox.addEventListener("change", () => window.localStorage.setItem(PROACTIVE_ENABLED_KEY, String(proactiveCheckbox.checked)));
+    try {
+      proactiveCheckbox.checked = window.localStorage.getItem(PROACTIVE_ENABLED_KEY) !== "false";
+    } catch (_) {
+      proactiveCheckbox.checked = true;
+    }
+    proactiveCheckbox.addEventListener("change", () => {
+      try {
+        window.localStorage.setItem(PROACTIVE_ENABLED_KEY, String(proactiveCheckbox.checked));
+      } catch (_) {
+        void _;
+      }
+    });
     proactiveToggle.append(proactiveCheckbox, document.createTextNode("允许小光主动分享生活（夜间默认免打扰）"));
     const lifeSummary = node("div", "slai-pet-life-summary");
     lifeSummary.dataset.field = "life-summary";
@@ -1168,7 +1650,7 @@
       pages: semanticPages(item.text),
       page: 0,
     };
-    if (activeBubble && entry.priority > activeBubble.priority) {
+    if (activeBubble && (entry.priority > activeBubble.priority || entry.priority === 5)) {
       if (activeBubble.variant === "speech") bubbleQueue.push({ ...activeBubble, createdAt: Date.now(), page: 0 });
       window.clearTimeout(speechHideTimer);
       activeBubble = null;
@@ -1215,6 +1697,7 @@
     const text = String(message.text || "").trim();
     if (!text) return;
     rememberSpeech(message);
+    appendSceneMessage("assistant", text, message.sequence ? String(message.sequence) : "");
     enqueueBubble(panel, layer, {
       text: message.truncated ? `${text}…` : text,
       variant: message.bubble_type || "speech",
@@ -1422,6 +1905,8 @@
     const panel = createPanel();
     const reactionLayer = createReactionLayer();
     drawerPanel = createDrawer();
+    setupSceneInteraction();
+    window.setTimeout(setupSceneInteraction, 500);
     let drawerWasOpen = false;
     try {
       drawerWasOpen = window.localStorage.getItem("slai-pet-drawer-open") === "true";
@@ -1437,6 +1922,7 @@
     worldTimer = window.setInterval(() => loadWorld(panel), 60000);
     window.addEventListener("resize", () => {
       if (reactionLayer.classList.contains("is-visible")) positionReactionLayer(reactionLayer);
+      positionPetInteractionZone();
     });
     Object.keys(petActions).forEach((actionName) => {
       const button = panel.querySelector(`[data-action="${actionName}"]`);
@@ -1455,9 +1941,11 @@
     window.clearTimeout(speechHideTimer);
     window.clearTimeout(expressionRestoreTimer);
     window.clearTimeout(sleepIdleTimer);
+    window.clearTimeout(upstreamToolCleanupTimer);
     bubbleAnchorObserver?.disconnect();
     window.cancelAnimationFrame(anchorFrame);
     window.clearInterval(worldTimer);
     eventSocket?.close();
+    interactionZoneObserver?.disconnect();
   });
 })();

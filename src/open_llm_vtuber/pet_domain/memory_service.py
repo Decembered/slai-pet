@@ -266,12 +266,18 @@ class MemoryService:
         )
 
     def recall(
-        self, query: str, user_id: str = "default", limit: int = 5
+        self,
+        query: str,
+        user_id: str = "default",
+        limit: int = 8,
+        category: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Return only compact summaries and mark their explainable recall time."""
+        """Return compact summaries and mark their explainable recall time."""
 
+        if category and category not in MEMORY_CATEGORIES:
+            raise MemoryValidationError("未知记忆类别")
         memories = self.list_memories(
-            user_id, query=query, limit=max(1, min(int(limit), 5))
+            user_id, query=query, category=category, limit=max(1, min(int(limit), 8))
         )
         recalled_at = self._now()
         self.repository.mark_memory_recalled(
@@ -290,6 +296,48 @@ class MemoryService:
             }
             for item in memories
         ]
+
+    def recall_organized(
+        self,
+        user_id: str = "default",
+        query: str = "",
+        category: str | None = None,
+        per_category: int = 5,
+    ) -> dict[str, list[dict[str, Any]]]:
+        """Recall grouped by category so the agent gets a comprehensive overview."""
+
+        categories = (
+            [category] if category in MEMORY_CATEGORIES else list(MEMORY_CATEGORIES)
+        )
+        organized: dict[str, list[dict[str, Any]]] = {}
+        for cat in categories:
+            items = self.list_memories(
+                user_id, query=query, category=cat, limit=max(1, min(int(per_category), 8))
+            )
+            if not items:
+                continue
+            organized[cat] = [
+                {
+                    "memory_id": item["memory_id"],
+                    "title": item["title"],
+                    "summary": item["summary"],
+                    "source_type": item["source_type"],
+                    "saved_at": item["created_at"],
+                    "confidence": item["confidence"],
+                    "pinned": item["pinned"],
+                }
+                for item in items
+            ]
+        recalled_at = self._now()
+        self.repository.mark_memory_recalled(
+            [
+                item["memory_id"]
+                for items in organized.values()
+                for item in items
+            ],
+            recalled_at,
+        )
+        return organized
 
     def _audit(self, memory: dict[str, Any], action: str, **metadata: Any) -> None:
         # Audit intentionally stores no title/summary/private source text.
